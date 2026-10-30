@@ -19,189 +19,17 @@ import {
   type SubagentEvent,
 } from "../utils/subagentState.js";
 import { cancelRequestTarget, evaluateRequestScope } from "../utils/requestScope.js";
-
-interface BackendUIState {
-  streamingContent: string;
-  streamingThinking: string;
-  isStreaming: boolean;
-  activeToolCall: {
-    name: string;
-    server: string;
-    elapsed: number;
-  } | null;
-  promptTokens: number;
-  completionTokens: number;
-  cacheCreationTokens: number;
-  cacheReadTokens: number;
-  error: string | null;
-  pendingPermission: PendingPermission | null;
-  pendingReview: PendingReview | null;
-}
-
-type BackendUIAction =
-  | {
-    type: "ready";
-    promptTokens: number;
-    completionTokens: number;
-    cacheCreationTokens: number;
-    cacheReadTokens: number;
-  }
-  | { type: "stream/start" }
-  | { type: "stream/append_text"; delta: string }
-  | { type: "stream/append_thinking"; delta: string }
-  | { type: "stream/clear_text" }
-  | { type: "stream/stop" }
-  | { type: "tool_call/start"; name: string; server: string }
-  | { type: "tool_call/tick"; elapsed: number }
-  | { type: "tool_call/clear" }
-  | { type: "tokens/add"; prompt: number; completion: number; cacheCreation: number; cacheRead: number }
-  | { type: "error/set"; message: string | null }
-  | { type: "permission/set"; permission: PendingPermission | null }
-  | { type: "review/set"; review: PendingReview | null }
-  | { type: "stream/error"; message: string }
-  | { type: "stream/backend_exit"; message: string }
-  | { type: "runtime/reset" };
-
-const initialBackendUIState: BackendUIState = {
-  streamingContent: "",
-  streamingThinking: "",
-  isStreaming: false,
-  activeToolCall: null,
-  promptTokens: 0,
-  completionTokens: 0,
-  cacheCreationTokens: 0,
-  cacheReadTokens: 0,
-  error: null,
-  pendingPermission: null,
-  pendingReview: null,
-};
-
-function backendUIReducer(state: BackendUIState, action: BackendUIAction): BackendUIState {
-  switch (action.type) {
-    case "ready":
-      return {
-        ...state,
-        promptTokens: action.promptTokens,
-        completionTokens: action.completionTokens,
-        cacheCreationTokens: action.cacheCreationTokens,
-        cacheReadTokens: action.cacheReadTokens,
-      };
-    case "stream/start":
-      return {
-        ...state,
-        streamingContent: "",
-        streamingThinking: "",
-        isStreaming: true,
-        error: null,
-        pendingReview: null,
-      };
-    case "stream/append_text":
-      return {
-        ...state,
-        streamingContent: state.streamingContent + action.delta,
-      };
-    case "stream/append_thinking":
-      return {
-        ...state,
-        streamingThinking: state.streamingThinking + action.delta,
-      };
-    case "stream/clear_text":
-      return {
-        ...state,
-        streamingContent: "",
-      };
-    case "stream/stop":
-      return {
-        ...state,
-        streamingContent: "",
-        streamingThinking: "",
-        isStreaming: false,
-        activeToolCall: null,
-        pendingPermission: null,
-        pendingReview: null,
-      };
-    case "tool_call/start":
-      return {
-        ...state,
-        streamingContent: "",
-        streamingThinking: "",
-        activeToolCall: { name: action.name, server: action.server, elapsed: 0 },
-      };
-    case "tool_call/tick":
-      return state.activeToolCall
-        ? {
-            ...state,
-            activeToolCall: {
-              ...state.activeToolCall,
-              elapsed: action.elapsed,
-            },
-          }
-        : state;
-    case "tool_call/clear":
-      return {
-        ...state,
-        activeToolCall: null,
-      };
-    case "tokens/add":
-      return {
-        ...state,
-        promptTokens: state.promptTokens + action.prompt,
-        completionTokens: state.completionTokens + action.completion,
-        cacheCreationTokens: state.cacheCreationTokens + action.cacheCreation,
-        cacheReadTokens: state.cacheReadTokens + action.cacheRead,
-      };
-    case "error/set":
-      return {
-        ...state,
-        error: action.message,
-      };
-    case "permission/set":
-      return {
-        ...state,
-        pendingPermission: action.permission,
-      };
-    case "review/set":
-      return {
-        ...state,
-        pendingReview: action.review,
-      };
-    case "stream/error":
-      return {
-        ...state,
-        streamingContent: "",
-        streamingThinking: "",
-        isStreaming: false,
-        activeToolCall: null,
-        error: action.message,
-        pendingPermission: null,
-        pendingReview: null,
-      };
-    case "stream/backend_exit":
-      return {
-        ...state,
-        streamingContent: "",
-        streamingThinking: "",
-        isStreaming: false,
-        activeToolCall: null,
-        error: action.message,
-        pendingPermission: null,
-        pendingReview: null,
-      };
-    case "runtime/reset":
-      return {
-        ...state,
-        streamingContent: "",
-        streamingThinking: "",
-        isStreaming: false,
-        activeToolCall: null,
-        error: null,
-        pendingPermission: null,
-        pendingReview: null,
-      };
-    default:
-      return state;
-  }
-}
+import { describeTurnOutcome } from "../utils/turnOutcome.js";
+import {
+  nextMsgId,
+  normalizeBackendMessage,
+  parsePendingPermission,
+  parsePendingReview,
+  permissionRuleKey,
+  type PendingPermission,
+  type PendingReview,
+} from "../utils/backendPayloads.js";
+import { backendUIReducer, initialBackendUIState } from "./backendUIReducer.js";
 
 export interface LastCompaction {
   model: string;
@@ -212,10 +40,6 @@ export interface LastCompaction {
   timestamp: number;
 }
 
-let messageIdCounter = 0;
-function nextMsgId(): string {
-  return `msg-${++messageIdCounter}`;
-}
 /**
  * How often to flush buffered stream deltas to React state.
  * 33ms (~30fps) was triggering visible reflow flicker when text rewrapped on
@@ -223,51 +47,6 @@ function nextMsgId(): string {
  * still accumulate in `streamBufferRef` between flushes, so nothing is lost.
  */
 const STREAM_BATCH_MS = 66;
-
-export interface PendingPermission {
-  name: string;
-  server: string;
-  arguments: string;
-  /**
-   * Optional explanation from the backend for why this tool call is being
-   * held for review (e.g. "denied by sticky rule", "write-access policy",
-   * "subagent spawn from untrusted source"). Rendered in `PermissionDialog`.
-   * Backend is expected to populate it; frontend falls back gracefully when
-   * the field is absent.
-   */
-  reason?: string;
-}
-
-/**
- * Convert a raw `tool/permission_request` JSON-RPC params payload into the
- * shape the UI reducer consumes. Exported so the transformation can be
- * regression-tested without having to drive the full hook.
- */
-export function parsePendingPermission(params: unknown): PendingPermission {
-  const perm = params as {
-    name: string;
-    server: string;
-    arguments: string;
-    reason?: string;
-  };
-  return {
-    name: perm.name,
-    server: perm.server,
-    arguments: perm.arguments,
-    ...(perm.reason ? { reason: perm.reason } : {}),
-  };
-}
-
-export interface PendingReview {
-  reviewId: string;
-  name: string;
-  server: string;
-  summary: string;
-  paths: string[];
-  diffLines: string[];
-  omitted: number;
-  verificationCommands: string[];
-}
 
 export interface UseBackendResult {
   config: AppConfig | null;
@@ -300,77 +79,6 @@ export interface UseBackendResult {
   acceptToolReview: () => Promise<void>;
   rejectToolReview: () => Promise<void>;
   backend: Backend;
-}
-
-function normalizeBackendMessage(params: Record<string, unknown>): Message {
-  const normalizeAttachment = (entry: unknown): AttachmentMeta | null => {
-    if (!entry || typeof entry !== "object") return null;
-    const maybeAttachment = entry as Record<string, unknown>;
-    if (typeof maybeAttachment.path !== "string") {
-      return null;
-    }
-
-    return {
-      path: maybeAttachment.path,
-      lines: typeof maybeAttachment.lines === "number" ? maybeAttachment.lines : 0,
-      chars: typeof maybeAttachment.chars === "number" ? maybeAttachment.chars : 0,
-    };
-  };
-
-  const normalizeConstructRef = (entry: unknown): ConstructRef | null => {
-    if (!entry || typeof entry !== "object") return null;
-    const maybeRef = entry as Record<string, unknown>;
-    if (typeof maybeRef.kind !== "string" || typeof maybeRef.query !== "string") {
-      return null;
-    }
-
-    return {
-      kind: maybeRef.kind,
-      query: maybeRef.query,
-      ...(typeof maybeRef.token === "string" ? { token: maybeRef.token } : {}),
-      ...(typeof maybeRef.id === "string" ? { id: maybeRef.id } : {}),
-      ...(typeof maybeRef.label === "string" ? { label: maybeRef.label } : {}),
-    };
-  };
-
-  return {
-    id: typeof params.id === "string" ? params.id : nextMsgId(),
-    role: params.role as Message["role"],
-    content: typeof params.content === "string" ? params.content : "",
-    thinking:
-      typeof params.thinking === "string" && params.thinking ? params.thinking : undefined,
-    model: typeof params.model === "string" && params.model ? params.model : undefined,
-    toolName:
-      typeof params.tool_name === "string" && params.tool_name ? params.tool_name : undefined,
-    toolServer:
-      typeof params.tool_server === "string" && params.tool_server ? params.tool_server : undefined,
-    toolArguments:
-      typeof params.tool_arguments === "string" ? params.tool_arguments : undefined,
-    timestamp: typeof params.timestamp === "number" ? params.timestamp : Date.now(),
-    turnId:
-      typeof params.turn_id === "string" && params.turn_id ? params.turn_id : undefined,
-    toolGroup:
-      typeof params.tool_group === "string" && params.tool_group ? params.tool_group : undefined,
-    requestId:
-      typeof params.request_id === "string" && params.request_id ? params.request_id : undefined,
-    spanId:
-      typeof params.span_id === "string" && params.span_id ? params.span_id : undefined,
-    attachments: Array.isArray(params.attachments)
-      ? params.attachments
-        .map(normalizeAttachment)
-        .flatMap((item) => (item ? [item] : []))
-      : undefined,
-    constructRefs: Array.isArray(params.construct_refs)
-      ? params.construct_refs
-        .map(normalizeConstructRef)
-        .flatMap((item) => (item ? [item] : []))
-      : undefined,
-  };
-}
-
-function permissionRuleKey(permission: PendingPermission | null): string | null {
-  if (!permission) return null;
-  return permission.server ? `${permission.server}:${permission.name}` : permission.name;
 }
 
 export function useBackend(pythonPath: string, args: string[] = []): UseBackendResult {
@@ -818,31 +526,7 @@ export function useBackend(pythonPath: string, args: string[] = []): UseBackendR
 
         case "tool/review_request": {
           clearToolCallState();
-          const review = event.params as {
-            review_id: string;
-            name: string;
-            server: string;
-            summary: string;
-            paths: string[];
-            diff_lines: string[];
-            omitted: number;
-            verification_commands?: string[];
-          };
-          dispatchUI({
-            type: "review/set",
-            review: {
-              reviewId: review.review_id,
-              name: review.name,
-              server: review.server,
-              summary: review.summary,
-              paths: Array.isArray(review.paths) ? review.paths : [],
-              diffLines: Array.isArray(review.diff_lines) ? review.diff_lines : [],
-              omitted: typeof review.omitted === "number" ? review.omitted : 0,
-              verificationCommands: Array.isArray(review.verification_commands)
-                ? review.verification_commands.filter((item): item is string => typeof item === "string")
-                : [],
-            },
-          });
+          dispatchUI({ type: "review/set", review: parsePendingReview(event.params) });
           break;
         }
 
@@ -855,9 +539,17 @@ export function useBackend(pythonPath: string, args: string[] = []): UseBackendR
             cache_creation_tokens?: number;
             cache_read_tokens?: number;
             request_id?: string;
+            stop_reason?: string;
           };
           if (!shouldProcessRequestScopedEvent(done.request_id)) {
             break;
+          }
+          const outcomeNotice = describeTurnOutcome(done.stop_reason);
+          if (outcomeNotice) {
+            setMessages((msgs) => [
+              ...msgs,
+              { id: nextMsgId(), role: "system", content: outcomeNotice, timestamp: Date.now() },
+            ]);
           }
           const prompt = Number.isFinite(done.prompt_tokens) ? done.prompt_tokens : 0;
           const completion = Number.isFinite(done.completion_tokens) ? done.completion_tokens : 0;

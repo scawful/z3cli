@@ -36,6 +36,8 @@ export interface Message {
   constructRefs?: ConstructRef[];
   requestId?: string;
   spanId?: string;
+  /** Tool result only: wall time of the tool call. */
+  durationMs?: number;
 }
 
 export interface ModelInfo {

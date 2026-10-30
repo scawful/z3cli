@@ -297,11 +297,29 @@ python3 ../training/scripts/windows_zelda_ctl.py status --task qwen35-oracle-fas
 
 ## One-Shot Usage
 
+`--prompt` runs one turn with no TUI and no TTY. It runs the same turn
+code as `--serve`, so a scripted run behaves like a TUI turn.
+
 ```bash
 python3 -m z3cli --mode oracle --prompt "Why does $420C not start DMA?"
-python3 -m z3cli --mode oracle --prompt "Generate a safe JSL hook for Link_Main"
+echo "Explain the BG3 tile upload path" | python3 -m z3cli --prompt -
+python3 -m z3cli --headless --prompt "Generate a safe JSL hook for Link_Main" > turn.jsonl
 python3 -m z3cli --mode oracle --prompt "Explain the BG3 tile upload path" --route-only
 ```
+
+- `--prompt` alone prints the answer text to stdout and errors to stderr.
+- `--headless` (or `--output jsonl`) prints one JSON-RPC notification per
+  line, using the same `method` names `--serve` clients receive (`message`,
+  `text`, `tool_call`, `done`, ...). The last line is always
+  `headless/result` with `exit_code`, `end_status`, `answer`, `errors`,
+  `policy_denials` and `session_path`.
+- `--tool-policy deny|allow` (default `deny`) answers tool permission
+  prompts and file-diff reviews at once, so a run never waits on input.
+- `--route-only` and `--legacy-repl` still use the legacy REPL path.
+
+Exit codes: `0` answered, `1` the turn ended in an error, `2` setup or
+usage error, `3` `--tool-policy` denied a tool or a prompt timed out,
+`130` Ctrl+C.
 
 ## Routing Modes
 

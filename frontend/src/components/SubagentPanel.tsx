@@ -7,7 +7,8 @@
  *
  * Border vocabulary: inner rows use `single` so nested children stay quiet;
  * the panel header (in this file) uses no border — the outer page chrome
- * already frames the area.
+ * already frames the area. Children hang off a dim left-rule tree gutter.
+ * Only the oldest few running rows animate (selectAnimatedSubagentIds).
  */
 
 import React from "react";
@@ -16,7 +17,12 @@ import { modelColor, modelSymbol, symbols } from "../theme/index.js";
 import { ThinkingTraceBlock } from "./ThinkingTraceBlock.js";
 import { useSettingsContext } from "../contexts/SettingsContext.js";
 import { useAnimatedFrame } from "../hooks/useAnimatedFrame.js";
-import { buildSubagentForest, type SubagentEntry, type SubagentTreeNode } from "../utils/subagentState.js";
+import {
+  buildSubagentForest,
+  selectAnimatedSubagentIds,
+  type SubagentEntry,
+  type SubagentTreeNode,
+} from "../utils/subagentState.js";
 import { buildThinkingDisplay, showSubagentThinking } from "../utils/thinking.js";
 
 const PREVIEW_LINES = 4;
@@ -106,17 +112,16 @@ function RunningSpinner({ color }: { color: string }): React.ReactElement {
 
 function SubagentRow({
   entry,
-  level,
+  animate,
 }: {
   entry: SubagentEntry;
-  level: number;
+  animate: boolean;
 }): React.ReactElement {
   const { colors, settings } = useSettingsContext();
   const tint = modelColor(entry.model, colors);
   const marker = modelSymbol(entry.model);
   const indicator = statusIndicator(entry.status, colors);
   const duration = formatDuration(entry.startedAt, entry.finishedAt);
-  const isNested = level > 0;
 
   const preview = buildSubagentPreview(entry.text, entry.status);
   const showPreview = preview.text.length > 0;
@@ -129,7 +134,7 @@ function SubagentRow({
   const showThinkingPreview = thinkingPreview.text.length > 0;
 
   return (
-    <Box paddingLeft={level * 2} flexDirection="column">
+    <Box flexDirection="column">
       <Box
         borderStyle="single"
         borderColor={entry.status === "error" ? colors.error : colors.border}
@@ -137,12 +142,11 @@ function SubagentRow({
         flexDirection="column"
       >
       <Box gap={1}>
-        {entry.status === "running" ? (
+        {entry.status === "running" && animate ? (
           <RunningSpinner color={indicator.color} />
         ) : (
           <Text color={indicator.color}>{indicator.symbol}</Text>
         )}
-        {isNested ? <Text dimColor>↳</Text> : null}
         <Text color={tint} bold>
           {marker} {entry.name}
         </Text>
@@ -195,17 +199,30 @@ function SubagentRow({
 
 function SubagentNode({
   node,
-  level,
+  animatedIds,
 }: {
   node: SubagentTreeNode;
-  level: number;
+  animatedIds: Set<string>;
 }): React.ReactElement {
   return (
     <Box flexDirection="column">
-      <SubagentRow entry={node.entry} level={level} />
-      {node.children.map((child) => (
-        <SubagentNode key={child.entry.id} node={child} level={level + 1} />
-      ))}
+      <SubagentRow entry={node.entry} animate={animatedIds.has(node.entry.id)} />
+      {node.children.length > 0 ? (
+        <Box
+          marginLeft={1}
+          paddingLeft={1}
+          borderStyle="single"
+          borderTop={false}
+          borderBottom={false}
+          borderRight={false}
+          borderDimColor
+          flexDirection="column"
+        >
+          {node.children.map((child) => (
+            <SubagentNode key={child.entry.id} node={child} animatedIds={animatedIds} />
+          ))}
+        </Box>
+      ) : null}
     </Box>
   );
 }
@@ -219,6 +236,7 @@ export function SubagentPanel({ entries }: SubagentPanelProps): React.ReactEleme
   if (entries.length === 0) return null;
   const running = entries.filter((e) => e.status === "running").length;
   const forest = buildSubagentForest(entries);
+  const animatedIds = selectAnimatedSubagentIds(entries);
   return (
     <Box flexDirection="column" paddingX={2} marginTop={1}>
       <Box gap={1} marginBottom={1}>
@@ -230,7 +248,7 @@ export function SubagentPanel({ entries }: SubagentPanelProps): React.ReactEleme
         </Text>
       </Box>
       {forest.map((node) => (
-        <SubagentNode key={node.entry.id} node={node} level={0} />
+        <SubagentNode key={node.entry.id} node={node} animatedIds={animatedIds} />
       ))}
     </Box>
   );

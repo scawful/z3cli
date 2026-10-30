@@ -181,6 +181,7 @@ export interface MessageParams {
   construct_refs?: ConstructRef[] | null;
   request_id?: string | null;
   span_id?: string | null;
+  duration_ms?: number;
 }
 
 export interface DoneParams {
@@ -348,6 +349,8 @@ export interface ToolPermissionRequestParams {
   server: string;
   arguments: string;
   reason?: string;
+  timeout_s?: number;
+  decision?: "allow" | "deny";
 }
 
 export interface ToolReviewRequestParams {
@@ -359,6 +362,8 @@ export interface ToolReviewRequestParams {
   diff_lines: string[];
   omitted: number;
   verification_commands?: string[];
+  timeout_s?: number;
+  decision?: "accept" | "reject";
 }
 
 export interface ContextCompactedParams {

@@ -220,3 +220,19 @@ export function buildSubagentForest(entries: SubagentEntry[]): SubagentTreeNode[
   }
   return forest;
 }
+
+/** Running subagents beyond this count show a still spinner frame. */
+export const MAX_ANIMATED_SUBAGENT_SPINNERS = 3;
+
+/** Ids of the running subagents that animate, oldest first. */
+export function selectAnimatedSubagentIds(
+  entries: SubagentEntry[],
+  limit: number = MAX_ANIMATED_SUBAGENT_SPINNERS,
+): Set<string> {
+  return new Set(
+    entries
+      .filter((entry) => entry.status === "running")
+      .slice(0, Math.max(0, limit))
+      .map((entry) => entry.id),
+  );
+}

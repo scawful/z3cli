@@ -189,6 +189,7 @@ class MessageParams(TypedDict):
     construct_refs: NotRequired[list[ConstructRef] | None]
     request_id: NotRequired[str | None]
     span_id: NotRequired[str | None]
+    duration_ms: NotRequired[int]
 
 
 class DoneParams(TypedDict):
@@ -356,6 +357,9 @@ class ToolPermissionRequestParams(TypedDict):
     server: str
     arguments: str
     reason: NotRequired[str]
+    timeout_s: NotRequired[float]
+    # Set when a tool policy decided at once (headless); absent means "ask".
+    decision: NotRequired[Literal["allow", "deny"]]
 
 
 class ToolReviewRequestParams(TypedDict):
@@ -367,6 +371,8 @@ class ToolReviewRequestParams(TypedDict):
     diff_lines: list[str]
     omitted: int
     verification_commands: NotRequired[list[str]]
+    timeout_s: NotRequired[float]
+    decision: NotRequired[Literal["accept", "reject"]]
 
 
 class ContextCompactedParams(TypedDict):
@@ -556,6 +562,7 @@ def message_params(
     construct_refs: list[ConstructRef] | None = None,
     request_id: str | None = None,
     span_id: str | None = None,
+    duration_ms: int | None = None,
 ) -> MessageParams:
     payload: MessageParams = {
         "id": message_id,
@@ -585,6 +592,8 @@ def message_params(
         payload["request_id"] = request_id
     if span_id is not None:
         payload["span_id"] = span_id
+    if duration_ms is not None:
+        payload["duration_ms"] = duration_ms
     return payload
 
 
@@ -623,10 +632,16 @@ def tool_permission_request_params(
     arguments: str,
     *,
     reason: str | None = None,
+    timeout_s: float | None = None,
+    decision: Literal["allow", "deny"] | None = None,
 ) -> ToolPermissionRequestParams:
     payload: ToolPermissionRequestParams = {"name": name, "server": server, "arguments": arguments}
     if reason:
         payload["reason"] = reason
+    if timeout_s and timeout_s > 0:
+        payload["timeout_s"] = float(timeout_s)
+    if decision is not None:
+        payload["decision"] = decision
     return payload
 
 
@@ -640,6 +655,8 @@ def tool_review_request_params(
     diff_lines: list[str],
     omitted: int,
     verification_commands: list[str] | None = None,
+    timeout_s: float | None = None,
+    decision: Literal["accept", "reject"] | None = None,
 ) -> ToolReviewRequestParams:
     payload: ToolReviewRequestParams = {
         "review_id": review_id,
@@ -652,6 +669,10 @@ def tool_review_request_params(
     }
     if verification_commands is not None:
         payload["verification_commands"] = verification_commands
+    if timeout_s and timeout_s > 0:
+        payload["timeout_s"] = float(timeout_s)
+    if decision is not None:
+        payload["decision"] = decision
     return payload
 
 

@@ -167,6 +167,7 @@ def main() -> int:
             ],
             "omitted": 0,
             "verification_commands": ["python3 -m pytest -q tests/test_frontend_pty.py"],
+            "timeout_s": 90.0,
         })
 
     if auto_permission:
@@ -177,6 +178,7 @@ def main() -> int:
             "server": "fake",
             "arguments": '{"path": "src/room.asm", "content": "lda #$02\n"}',
             "reason": "Workspace policy requires explicit permission",
+            "timeout_s": 45.0,
         })
     if crash_after_ready_s > 0:
         time.sleep(crash_after_ready_s)
@@ -273,6 +275,49 @@ def main() -> int:
                 "attachments": attachments or None,
                 "construct_refs": construct_refs or None,
             })
+            if "tool turn" in visible.lower():
+                notify("message", {
+                    "id": f"assistant-pre-{turn_index}",
+                    "role": "assistant",
+                    "content": "Reading the room header first.",
+                    "timestamp": timestamp + 1,
+                    "turn_id": f"turn-{turn_index}",
+                    "model": "nayru",
+                })
+                notify("message", {
+                    "id": f"tool-call-{turn_index}",
+                    "role": "tool",
+                    "content": "",
+                    "timestamp": timestamp + 1,
+                    "turn_id": f"turn-{turn_index}",
+                    "tool_name": "read_file",
+                    "tool_server": "fake",
+                    "tool_arguments": '{"path": "src/room.asm"}',
+                })
+                notify("message", {
+                    "id": f"tool-result-{turn_index}",
+                    "role": "tool",
+                    "content": "lda #$01\nsta $7E0010",
+                    "timestamp": timestamp + 1,
+                    "turn_id": f"turn-{turn_index}",
+                    "tool_name": "read_file",
+                    "tool_server": "fake",
+                    "duration_ms": 1234,
+                })
+            if "subagent tree" in visible.lower():
+                for sub_id, parent_id in (("sub-a", None), ("sub-b", "sub-a"), ("sub-c", "sub-a")):
+                    notify("subagent/start", {
+                        "id": sub_id,
+                        "name": f"scout-{sub_id[-1]}",
+                        "model": "din",
+                        "provider": "studio",
+                        "depth": 0 if parent_id is None else 1,
+                        "parent_id": parent_id,
+                    })
+            if "slow stream" in visible.lower():
+                for chunk_index in range(6):
+                    notify("text", {"delta": f"chunk{chunk_index} "})
+                    time.sleep(0.4)
             notify("message", {
                 "id": f"assistant-{turn_index}",
                 "role": "assistant",
@@ -301,11 +346,15 @@ def main() -> int:
                     "verification_commands": ["python3 -m pytest -q tests/test_frontend_pty.py"],
                 })
                 continue
-            notify("done", {
+            done_payload = {
                 "prompt_tokens": 1,
                 "completion_tokens": 1,
                 "total_tokens": 2,
-            })
+            }
+            if "max rounds" in visible.lower():
+                done_payload["end_status"] = "success"
+                done_payload["stop_reason"] = "max_rounds"
+            notify("done", done_payload)
             continue
 
         if method == "cancel":

@@ -164,8 +164,10 @@ export const symbols = {
   compass: "◎",
   shield: "◈",
   spinner: ["◈", "◇", "◈", "◆"],
+  braille: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
   dot: "·",
   bar: "│",
+  gutter: "▌",
   thinking: ["✧", "✦", "✧", " "],
 } as const;
 

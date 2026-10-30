@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 
 import type { Message } from "../ipc/protocol.js";
 import {
+  computeBubbleRhythm,
   computeContextPanelLayout,
   BACKEND_ERROR_BANNER_RESERVED_ROWS,
+  computeStatusBarRows,
   computeTranscriptViewportHeight,
   filterMessageGroups,
   groupMessages,
@@ -15,6 +17,7 @@ import {
   shouldShowKeyHintBar,
   CONTEXT_PANEL_COMPACT_COLUMNS,
   CONTEXT_PANEL_WIDE_COLUMNS,
+  STATUS_BAR_STACK_BELOW_COLS,
   TRANSCRIPT_MIN_VIEWPORT_HEIGHT,
 } from "./transcript.js";
 
@@ -132,6 +135,20 @@ test("computeTranscriptViewportHeight accounts for backend error banner rows", (
   assert.equal(withBanner, normal - BACKEND_ERROR_BANNER_RESERVED_ROWS);
 });
 
+test("computeStatusBarRows stacks below 100 columns", () => {
+  assert.equal(computeStatusBarRows(STATUS_BAR_STACK_BELOW_COLS), 1);
+  assert.equal(computeStatusBarRows(STATUS_BAR_STACK_BELOW_COLS - 1), 2);
+  assert.equal(computeStatusBarRows(60), 2);
+  assert.equal(computeStatusBarRows(180), 1);
+});
+
+test("computeTranscriptViewportHeight gives up one row for a stacked status bar", () => {
+  const single = computeTranscriptViewportHeight(40, true, false, 1);
+  const stacked = computeTranscriptViewportHeight(40, true, false, 2);
+  assert.equal(single - stacked, 1);
+  assert.equal(computeTranscriptViewportHeight(40, true, false), single);
+});
+
 test("shouldShowKeyHintBar requires rows, width, and no open modal", () => {
   const ok = { rows: 30, width: 120, modalOpen: false };
   assert.equal(shouldShowKeyHintBar(ok), true);
@@ -139,4 +156,27 @@ test("shouldShowKeyHintBar requires rows, width, and no open modal", () => {
   assert.equal(shouldShowKeyHintBar({ ...ok, rows: 20 }), false);
   assert.equal(shouldShowKeyHintBar({ ...ok, width: 79 }), false);
   assert.equal(shouldShowKeyHintBar({ ...ok, modalOpen: true }), false);
+});
+
+function rhythmMessage(id: string, role: Message["role"], model?: string): Message {
+  return { id, role, content: id, timestamp: 0, turnId: "turn-1", ...(model ? { model } : {}) };
+}
+
+test("computeBubbleRhythm hides repeat headers across tool rows and joins adjacent bubbles", () => {
+  const rhythm = computeBubbleRhythm([
+    rhythmMessage("u", "user"),
+    rhythmMessage("a1", "assistant", "nayru"),
+    rhythmMessage("t1", "tool"),
+    rhythmMessage("a2", "assistant", "nayru"),
+    rhythmMessage("a3", "assistant", "nayru"),
+    rhythmMessage("b1", "assistant", "din"),
+  ]);
+  assert.deepEqual(rhythm.map((entry) => entry.showHeader), [true, true, true, false, false, true]);
+  assert.deepEqual(rhythm.map((entry) => entry.joinAbove), [false, false, false, false, true, false]);
+  assert.deepEqual(rhythm.map((entry) => entry.joinBelow), [false, false, false, true, false, false]);
+});
+
+test("computeBubbleRhythm keeps a lone message solo", () => {
+  const [only] = computeBubbleRhythm([rhythmMessage("s", "system")]);
+  assert.deepEqual(only, { showHeader: true, joinAbove: false, joinBelow: false });
 });

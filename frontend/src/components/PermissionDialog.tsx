@@ -8,6 +8,7 @@ import { Box, Text, useInput } from "ink";
 import { symbols, serverColor, serverSymbol } from "../theme/index.js";
 import { useSettingsContext } from "../contexts/SettingsContext.js";
 import { JsonArgList } from "./JsonArgList.js";
+import { ApprovalCountdown } from "./ApprovalCountdown.js";
 import type { ToolPreview } from "../utils/tooling.js";
 import { buildToolPreview } from "../utils/tooling.js";
 
@@ -22,6 +23,8 @@ interface PermissionDialogProps {
    * inline under the tool header when present.
    */
   reason?: string;
+  /** Epoch ms when the backend auto-denies; no countdown when absent. */
+  deadlineAt?: number;
   onApproveOnce: () => void;
   onApproveSession: () => void;
   onDenyOnce: () => void;
@@ -41,6 +44,7 @@ export function PermissionDialog({
   workspace,
   arguments: args,
   reason,
+  deadlineAt,
   onApproveOnce,
   onApproveSession,
   onDenyOnce,
@@ -119,6 +123,7 @@ export function PermissionDialog({
         {actionPrompts.map((prompt) => (
           <Text key={prompt} dimColor>{"  "}{prompt}</Text>
         ))}
+        <ApprovalCountdown deadlineAt={deadlineAt} expiryAction="auto-deny" />
       </Box>
     </Box>
   );

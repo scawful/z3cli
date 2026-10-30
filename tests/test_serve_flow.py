@@ -10,19 +10,21 @@ from unittest.mock import AsyncMock, patch
 
 from app.serve import (
     ServeState,
-    _await_startup_tool_bridge,
     _run_startup_tool_bridge_warmup,
     _describe_permission_reason,
     _forward_subagent_event,
-    _sanitize_assistant_content,
     build_ready_params,
-    handle_chat,
     handle_command,
     handle_inventory_rpc,
     handle_route_rpc,
     init_state,
-    run_budgeted_chat_request,
     serve_main,
+)
+from app.turn_runner import (
+    _await_startup_tool_bridge,
+    _sanitize_assistant_content,
+    handle_chat,
+    run_budgeted_chat_request,
 )
 from app.shared_runtime import model_catalog_infos
 from core.config import LlamaCppNodeConfig, ModelConfig, StudioNodeConfig
@@ -1713,7 +1715,7 @@ role = "planner"
             with patch("app.serve._respond", side_effect=lambda req_id, result=None, error=None: responses.append((req_id, result, error))), patch(
                 "app.serve._notify",
                 side_effect=lambda method, params=None: None,
-            ), patch("app.serve.resolve_request_model_name", return_value="oracle"):
+            ), patch("app.turn_runner.resolve_request_model_name", return_value="oracle"):
                 await handle_chat(state, 204, {"message": "hello", "model": "oracle-main"}, request_id="req-204")
 
             self.assertEqual(state.model_alias_resolutions, 1)
@@ -1966,7 +1968,7 @@ role = "context specialist"
             with patch("app.serve._notify", side_effect=lambda method, params=None: notifications.append((method, params))), patch(
                 "app.serve._respond",
                 side_effect=lambda req_id, result=None, error=None: responses.append((req_id, result, error)),
-            ), patch("app.serve.resolve_request_model_name", return_value="nayru"):
+            ), patch("app.turn_runner.resolve_request_model_name", return_value="nayru"):
                 task = asyncio.create_task(handle_chat(state, 7, {"message": "hello"}))
                 await asyncio.wait_for(engine.started.wait(), timeout=1)
                 for _ in range(20):
@@ -2008,7 +2010,7 @@ role = "context specialist"
 
             notifications: list[tuple[str, dict | None]] = []
             with patch("app.serve._notify", side_effect=lambda method, params=None: notifications.append((method, params))), patch(
-                "app.serve.resolve_request_model_name",
+                "app.turn_runner.resolve_request_model_name",
                 return_value="nayru",
             ):
                 await handle_chat(state, 11, {"message": "patch it"})
@@ -2066,7 +2068,7 @@ role = "context specialist"
             engine = FakeEngine()
             state.get_engine = lambda _name: engine  # type: ignore[method-assign]
 
-            with patch("app.serve.resolve_request_model_name", return_value="qwen3-oracle-8b"), patch(
+            with patch("app.turn_runner.resolve_request_model_name", return_value="qwen3-oracle-8b"), patch(
                 "app.serve._notify",
                 side_effect=lambda method, params=None: None,
             ):
@@ -2124,7 +2126,7 @@ role = "context specialist"
             engine = FakeEngine()
             state.get_engine = lambda _name: engine  # type: ignore[method-assign]
 
-            with patch("app.serve.resolve_request_model_name", return_value="qwen3-oracle-8b"), patch(
+            with patch("app.turn_runner.resolve_request_model_name", return_value="qwen3-oracle-8b"), patch(
                 "app.serve._notify",
                 side_effect=lambda method, params=None: None,
             ):
@@ -2188,7 +2190,7 @@ role = "context specialist"
             engine = FakeEngine()
             state.get_engine = lambda _name: engine  # type: ignore[method-assign]
 
-            with patch("app.serve.resolve_request_model_name", return_value="oracle-fast"), patch(
+            with patch("app.turn_runner.resolve_request_model_name", return_value="oracle-fast"), patch(
                 "app.serve._notify",
                 side_effect=lambda method, params=None: None,
             ):
@@ -2230,7 +2232,7 @@ role = "context specialist"
 
             notifications: list[tuple[str, dict | None]] = []
             with patch("app.serve._notify", side_effect=lambda method, params=None: notifications.append((method, params))), patch(
-                "app.serve.resolve_request_model_name",
+                "app.turn_runner.resolve_request_model_name",
                 return_value="farore",
             ):
                 await handle_chat(state, 17, {"message": "inspect room 0x45"}, request_id="req-17")
@@ -2352,21 +2354,21 @@ role = "context specialist"
                 ]
 
             with patch(
-                "app.serve.resolve_targets_with_reason",
+                "app.turn_runner.resolve_targets_with_reason",
                 return_value=([small, large], []),
             ), patch(
-                "app.serve.ensure_targets_available",
+                "app.turn_runner.ensure_targets_available",
             ), patch(
-                "app.serve.resolve_request_model_name",
+                "app.turn_runner.resolve_request_model_name",
                 side_effect=lambda _state, target: target.model_id,
             ), patch(
-                "app.serve.add_attachment_context_packs",
+                "app.turn_runner.add_attachment_context_packs",
                 new=AsyncMock(side_effect=fake_add_context),
             ), patch(
-                "app.serve.add_construct_context_packs",
+                "app.turn_runner.add_construct_context_packs",
                 new=AsyncMock(side_effect=fake_add_construct_context),
             ), patch(
-                "app.serve._resolve_focus_context",
+                "app.turn_runner._resolve_focus_context",
                 new=AsyncMock(side_effect=lambda _state, name, query="": f"# Focus: main.asm\n\nfocus:{name}"),
             ), patch(
                 "app.serve._notify",
@@ -2431,7 +2433,7 @@ role = "context specialist"
             with patch(
                 "app.serve._respond",
                 side_effect=lambda req_id, result=None, error=None: responses.append((req_id, result, error)),
-            ), patch("app.serve.resolve_request_model_name", return_value="nayru"):
+            ), patch("app.turn_runner.resolve_request_model_name", return_value="nayru"):
                 first = asyncio.create_task(
                     run_budgeted_chat_request(state, {"message": "first"}, request_id="req_31", req_id=31)
                 )
@@ -2477,7 +2479,7 @@ role = "context specialist"
 
             notifications: list[tuple[str, dict | None]] = []
             with patch("app.serve._notify", side_effect=lambda method, params=None: notifications.append((method, params))), patch(
-                "app.serve.resolve_request_model_name",
+                "app.turn_runner.resolve_request_model_name",
                 return_value="nayru",
             ):
                 first = asyncio.create_task(
@@ -2537,8 +2539,8 @@ role = "context specialist"
             await asyncio.sleep(0)
             return "success", 12
 
-        with patch("app.serve.run_chat_request", side_effect=fake_run_chat), patch(
-            "app.serve._emit_request_telemetry",
+        with patch("app.turn_runner.run_chat_request", side_effect=fake_run_chat), patch(
+            "app.turn_runner._emit_request_telemetry",
         ) as emit_telemetry:
             await run_budgeted_chat_request(
                 state,
@@ -2610,7 +2612,7 @@ role = "context specialist"
             with patch("app.serve._notify", side_effect=lambda method, params=None: notifications.append((method, params))), patch(
                 "app.serve._respond",
                 side_effect=lambda req_id, result=None, error=None: responses.append((req_id, result, error)),
-            ), patch("app.serve.resolve_request_model_name", return_value="nayru"):
+            ), patch("app.turn_runner.resolve_request_model_name", return_value="nayru"):
                 await handle_chat(state, 41, {"message": "trace this"}, request_id="req-41")
 
             tool_call = next(params for method, params in notifications if method == "tool_call")

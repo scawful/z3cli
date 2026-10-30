@@ -5,6 +5,7 @@ from app.launcher import (
     HELP_TEXT,
     exec_ink_frontend,
     is_backend_only_invocation,
+    is_headless_invocation,
     repo_root_from_app_file,
     strip_legacy_repl_flag,
 )
@@ -26,6 +27,11 @@ def main() -> int:
 
         asyncio.run(bridge_main(argv))
         return 0
+
+    if is_headless_invocation(argv):
+        from app.headless import headless_main
+
+        return headless_main(argv)
 
     if argv in (["--help"], ["-h"]):
         print(HELP_TEXT, end="")

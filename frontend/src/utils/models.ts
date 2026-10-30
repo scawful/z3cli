@@ -1,4 +1,4 @@
-import type { ModelInfo } from "../ipc/protocol.js";
+import type { Message, ModelInfo } from "../ipc/protocol.js";
 
 const CLOUD_NAME_HINTS = ["claude", "gpt", "gemini", "orchestrator"];
 const FAST_LANE_HINTS = ["oracle-fast", "oracle-main-fast"];
@@ -152,4 +152,23 @@ export function estimateContextWindow(modelName: string, models: ModelInfo[] = [
     return 200000;
   }
   return 8192;
+}
+
+interface ContextUsage {
+  /** 0–100, rounded and capped. */
+  percent: number;
+  window: number;
+}
+
+/** Rough transcript size against the model window: ~4 chars per token, system rows skipped. */
+export function estimateContextUsage(
+  messages: Pick<Message, "role" | "content">[],
+  modelName: string,
+  models: ModelInfo[] = [],
+): ContextUsage {
+  const estimatedTokens = messages.reduce((sum, message) =>
+    message.role === "system" ? sum : sum + Math.ceil(message.content.length / 4), 0);
+  const window = estimateContextWindow(modelName, models);
+  const percent = window > 0 ? Math.min(100, Math.round((estimatedTokens / window) * 100)) : 0;
+  return { percent, window };
 }

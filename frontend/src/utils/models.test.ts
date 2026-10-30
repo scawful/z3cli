@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   describeLoadedModelRuntime,
+  estimateContextUsage,
   estimateContextWindow,
   formatContextLength,
   formatModelEstimate,
@@ -121,4 +122,20 @@ test("describeLoadedModelRuntime includes load status and memory hints", () => {
 test("formatModelEstimate handles equal and split gpu/total estimates", () => {
   assert.equal(formatModelEstimate(10_683_469_824, 10_683_469_824), "gpu/total 9.95 GiB");
   assert.equal(formatModelEstimate(5_368_709_120, 10_683_469_824), "gpu 5.00 GiB · total 9.95 GiB");
+});
+
+test("estimateContextUsage skips system rows and caps at 100", () => {
+  const models = [{ name: "tiny", modelId: "tiny", role: "", loaded: true, toolsEnabled: false, contextBudget: 10 }];
+  assert.deepEqual(
+    estimateContextUsage([
+      { role: "system", content: "x".repeat(400) },
+      { role: "user", content: "abcd" },
+      { role: "assistant", content: "abcdefgh" },
+    ], "tiny", models),
+    { percent: 30, window: 10 },
+  );
+  assert.deepEqual(
+    estimateContextUsage([{ role: "user", content: "x".repeat(400) }], "tiny", models),
+    { percent: 100, window: 10 },
+  );
 });

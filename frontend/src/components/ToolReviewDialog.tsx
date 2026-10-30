@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text, useInput } from "ink";
 import { symbols, serverColor, serverSymbol } from "../theme/index.js";
 import { useSettingsContext } from "../contexts/SettingsContext.js";
+import { ApprovalCountdown } from "./ApprovalCountdown.js";
 
 interface ToolReviewDialogProps {
   name: string;
@@ -11,6 +12,8 @@ interface ToolReviewDialogProps {
   diffLines: string[];
   omitted: number;
   verificationCommands: string[];
+  /** Epoch ms when the backend auto-reverts; no countdown when absent. */
+  deadlineAt?: number;
   onAccept: () => void;
   onReject: () => void;
 }
@@ -42,6 +45,7 @@ export function ToolReviewDialog({
   diffLines,
   omitted,
   verificationCommands,
+  deadlineAt,
   onAccept,
   onReject,
 }: ToolReviewDialogProps): React.ReactElement {
@@ -95,6 +99,7 @@ export function ToolReviewDialog({
         {actionPrompts.map((prompt) => (
           <Text key={prompt} dimColor>{"  "}{prompt}</Text>
         ))}
+        <ApprovalCountdown deadlineAt={deadlineAt} expiryAction="auto-revert" />
       </Box>
     </Box>
   );

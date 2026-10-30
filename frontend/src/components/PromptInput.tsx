@@ -11,14 +11,23 @@ import { readFile } from "node:fs/promises";
 import * as nodePath from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { symbols, modelColor, modelSymbol, getThemeColors, uiModeColor } from "../theme/index.js";
+import { symbols, modelColor, modelSymbol, uiModeColor } from "../theme/index.js";
 import type { AttachmentMeta, ConstructRef, LoadedModelInfo, ModelInfo } from "../ipc/protocol.js";
 import type { SessionInfo } from "../commands/index.js";
 import { buildBasePaletteEntries, COMMAND_CATALOG } from "../commands/catalog.js";
 import { PromptDraftPreview } from "./PromptDraftPreview.js";
+import {
+  CommandCompletions,
+  CommandPalette,
+  ConstructPicker,
+  FilePicker,
+  ModelPicker,
+  ModePicker,
+  SessionPicker,
+} from "./PromptPickers.js";
 import { useSettingsContext } from "../contexts/SettingsContext.js";
-import { basename, shortenPath } from "../utils/path.js";
-import { describeLoadedModelRuntime, formatModelMemory, modelPickerDescription } from "../utils/models.js";
+import { basename } from "../utils/path.js";
+import { formatModelMemory, modelPickerDescription } from "../utils/models.js";
 import { scrollTargetBy } from "../utils/scrolling.js";
 import {
   activeConstructMention,
@@ -34,7 +43,6 @@ import {
   mergeConstructCandidates,
   filterPalette,
   searchConstructs,
-  sessionDate,
   sessionMatches,
   sessionSlug,
 } from "../utils/prompt.js";
@@ -318,15 +326,6 @@ export function PromptInput({
   }, [value]);
 
   const showCompletions = completions.length > 0 && value.length >= 1;
-
-  // Scrolling window for long completion list
-  const maxVisible = 10;
-  const compStart = Math.max(
-    0,
-    Math.min(selectedCompletion - 4, completions.length - maxVisible),
-  );
-  const compEnd = Math.min(completions.length, compStart + maxVisible);
-  const visibleCompletions = completions.slice(compStart, compEnd);
   const mentionedFiles = useMemo(
     () => extractMentionedFiles(value, workspaceFiles),
     [value, workspaceFiles],
@@ -391,26 +390,6 @@ export function PromptInput({
   }, [fileMention, selector, workspaceFiles]);
   const showFilePicker = selector === null && fileMention !== null;
   const showConstructPicker = selector === null && constructMention !== null;
-  const constructPickerTitle = constructSearch.ambiguous ? "Disambiguate reference" : "Game reference";
-  const constructStatus = useMemo(() => {
-    if (!constructMention || constructLoadError) return "";
-    const query = constructMention.query.trim();
-    if (!query) return `browse ${constructMention.kind} refs`;
-    if (constructSearch.totalCount === 0) return "no project refs match that query";
-    if (constructSearch.ambiguous) {
-      const visibleCount = Math.min(constructSearch.totalCount, 200);
-      return `${visibleCount} close matches - choose one or keep typing`;
-    }
-    if (constructSearch.exactCount === 1) return "exact project match - Enter attaches";
-    if (constructSearch.totalCount === 1) return "best project match - Enter attaches";
-    return `${Math.min(constructSearch.totalCount, 200)} matches - Enter attaches the highlighted ref`;
-  }, [constructLoadError, constructMention, constructSearch]);
-  const constructStatusColor = useMemo(() => {
-    if (!constructMention || constructLoadError) return colors.dim;
-    if (!constructMention.query.trim()) return colors.dim;
-    if (constructSearch.totalCount === 0 || constructSearch.ambiguous) return colors.warning;
-    return colors.success;
-  }, [colors.dim, colors.success, colors.warning, constructLoadError, constructMention, constructSearch]);
   const paletteEntries = useMemo((): PaletteEntry[] => {
     const entries: PaletteEntry[] = buildBasePaletteEntries();
     if (focusFile) {
@@ -1217,381 +1196,54 @@ export function PromptInput({
   const cursorChar = value[cursor] ?? " ";
   const after = value.slice(cursor + 1);
 
-  // Session picker visible window
-  const sesStart = sessionScrollOffset;
-  const sesEnd = Math.min(filteredSessions.length, sesStart + SESSION_MAX_VISIBLE);
-  const visibleSessions = filteredSessions.slice(sesStart, sesEnd);
-  const fileStart = fileScrollOffset;
-  const fileEnd = Math.min(fileMatches.length, fileStart + FILE_MAX_VISIBLE);
-  const visibleFiles = fileMatches.slice(fileStart, fileEnd);
-  const constructStart = constructScrollOffset;
-  const constructEnd = Math.min(constructMatches.length, constructStart + CONSTRUCT_MAX_VISIBLE);
-  const visibleConstructs = constructMatches.slice(constructStart, constructEnd);
-  const paletteStart = paletteScrollOffset;
-  const paletteEnd = Math.min(filteredPalette.length, paletteStart + PALETTE_MAX_VISIBLE);
-  const visiblePalette = filteredPalette.slice(paletteStart, paletteEnd);
-
   return (
     <Box flexDirection="column">
-      {/* ── Session picker ── */}
       {selector === "session" ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          <Box gap={1} marginBottom={1}>
-            <Text bold color={colors.triforce}>{symbols.triforce} Resume session</Text>
-            <Text dimColor>({filteredSessions.length}/{sessionList.length})</Text>
-          </Box>
-          <Box marginBottom={1}>
-            <Text dimColor>filter: </Text>
-            <Text color={colors.text}>{sessionFilter || "(all sessions)"}</Text>
-          </Box>
-          {sesStart > 0 ? (
-            <Text dimColor>  {symbols.triforceSmall} {sesStart} more above</Text>
-          ) : null}
-          {filteredSessions.length === 0 ? (
-            <Box paddingY={1}>
-              <Text dimColor>  no sessions match that filter</Text>
-            </Box>
-          ) : null}
-          {visibleSessions.map((s, vi) => {
-            const i = vi + sesStart;
-            const isSelected = i === selectorIndex;
-            const slug = sessionSlug(s.name).padEnd(18);
-            const date = sessionDate(s.updated || s.started);
-            const mc = modelColor(s.activeModel, colors);
-            return (
-              <Box key={s.name} flexDirection="column" paddingY={0}>
-                <Box gap={1}>
-                  <Text color={isSelected ? colors.triforce : colors.dim}>
-                    {isSelected ? symbols.arrowRight : " "}
-                  </Text>
-                  <Text color={isSelected ? colors.text : colors.muted} bold={isSelected}>
-                    {slug}
-                  </Text>
-                  <Text dimColor>{date.padEnd(12)}</Text>
-                  <Text color={isSelected ? mc : colors.muted} bold={isSelected}>
-                    {s.activeModel}
-                  </Text>
-                  <Text dimColor>{s.messages}m {s.toolCalls}t</Text>
-                </Box>
-                {isSelected && (s.workspace || s.preview) ? (
-                  <Box paddingLeft={2} flexDirection="column">
-                    {s.workspace ? (
-                      <Text dimColor italic>{shortenPath(s.workspace)}</Text>
-                    ) : null}
-                    {s.preview ? (
-                      <Text dimColor>"{s.preview}"</Text>
-                    ) : null}
-                  </Box>
-                ) : null}
-              </Box>
-            );
-          })}
-          {sesEnd < filteredSessions.length ? (
-            <Text dimColor>  {symbols.triforceSmall} {filteredSessions.length - sesEnd} more below</Text>
-          ) : null}
-          <Box marginTop={1}>
-            <Text dimColor>↑↓ navigate {symbols.dot} Enter resume</Text>
-          </Box>
-        </Box>
-
-      /* ── Model picker ── */
+        <SessionPicker
+          sessions={filteredSessions}
+          totalCount={sessionList.length}
+          filter={sessionFilter}
+          scrollOffset={sessionScrollOffset}
+          maxVisible={SESSION_MAX_VISIBLE}
+          selectedIndex={selectorIndex}
+        />
       ) : selector === "model" ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          <Box gap={1} marginBottom={1}>
-            <Text bold color={colors.triforce}>{symbols.triforce} Select model</Text>
-          </Box>
-          {models.map((m, i) => {
-            const isSelected = i === selectorIndex;
-            const description = modelPickerDescription(m);
-            const runtime = describeLoadedModelRuntime(m);
-            return (
-              <Box key={m.name} gap={1}>
-                <Text color={isSelected ? colors.triforce : colors.dim}>
-                  {isSelected ? symbols.arrowRight : " "}
-                </Text>
-                <Text color={modelColor(m.name, colors)}>{modelSymbol(m.name)}</Text>
-                <Text
-                  color={isSelected ? modelColor(m.name, colors) : colors.muted}
-                  bold={isSelected}
-                >
-                  {m.name.padEnd(18)}
-                </Text>
-                {description ? <Text dimColor>{description}</Text> : null}
-                {runtime ? <Text color={colors.success}> {runtime}</Text> : null}
-                {m.loaded ? <Text color={colors.success}> {symbols.dot}</Text> : null}
-                {m.toolsEnabled ? <Text color={colors.tool}> {symbols.sword}</Text> : null}
-                {m.name === model ? (
-                  <Text color={colors.triforce}> {symbols.triforceSmall}</Text>
-                ) : null}
-              </Box>
-            );
-          })}
-          <Box marginTop={1}>
-            <Text dimColor>↑↓ navigate {symbols.dot} Enter select {symbols.dot} U unload loaded model</Text>
-          </Box>
-        </Box>
-
-      /* ── Mode picker ── */
+        <ModelPicker models={models} activeModel={model} selectedIndex={selectorIndex} />
       ) : selector === "mode" ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          <Box gap={1} marginBottom={1}>
-            <Text bold color={colors.triforce}>{symbols.triforce} Select routing mode</Text>
-          </Box>
-          {MODES.map((m, i) => {
-            const isSelected = i === selectorIndex;
-            return (
-              <Box key={m.name} gap={1}>
-                <Text color={isSelected ? colors.triforce : colors.dim}>
-                  {isSelected ? symbols.arrowRight : " "}
-                </Text>
-                <Text
-                  color={isSelected ? colors.accent : colors.muted}
-                  bold={isSelected}
-                >
-                  {m.name.padEnd(14)}
-                </Text>
-                <Text dimColor>{m.description}</Text>
-                {m.name === mode ? (
-                  <Text color={colors.triforce}> {symbols.triforceSmall}</Text>
-                ) : null}
-              </Box>
-            );
-          })}
-          <Box marginTop={1}>
-            <Text dimColor>↑↓ navigate {symbols.dot} Enter select</Text>
-          </Box>
-        </Box>
-
-      /* ── Command palette ── */
+        <ModePicker modes={MODES} activeMode={mode} selectedIndex={selectorIndex} />
       ) : selector === "palette" ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          <Box gap={1} marginBottom={1}>
-            <Text bold color={colors.triforce}>{symbols.triforce} Command palette</Text>
-          </Box>
-          <Box marginBottom={1}>
-            <Text dimColor>filter: </Text>
-            <Text color={colors.text}>{paletteFilter || "(all actions)"}</Text>
-          </Box>
-          {paletteStart > 0 ? (
-            <Text dimColor>  {symbols.triforceSmall} {paletteStart} more above</Text>
-          ) : null}
-          {visiblePalette.length === 0 ? (
-            <Box paddingY={1}>
-              <Text dimColor>  no actions match that filter</Text>
-            </Box>
-          ) : null}
-          {visiblePalette.map((entry, vi) => {
-            const i = vi + paletteStart;
-            const isSelected = i === paletteIndex;
-            return (
-              <Box key={entry.key} gap={1}>
-                <Text color={isSelected ? colors.triforce : colors.dim}>
-                  {isSelected ? symbols.arrowRight : " "}
-                </Text>
-                <Text color={isSelected ? colors.text : colors.muted} bold={isSelected}>
-                  {entry.label.padEnd(20)}
-                </Text>
-                <Text color={isSelected ? colors.accent : colors.muted}>{entry.description}</Text>
-              </Box>
-            );
-          })}
-          {paletteEnd < filteredPalette.length ? (
-            <Text dimColor>  {symbols.triforceSmall} {filteredPalette.length - paletteEnd} more below</Text>
-          ) : null}
-          <Box marginTop={1}>
-            <Text dimColor>type to filter {symbols.dot} ↑↓ navigate {symbols.dot} Enter run</Text>
-          </Box>
-        </Box>
-
-      /* ── Construct autocomplete ── */
+        <CommandPalette
+          entries={filteredPalette}
+          filter={paletteFilter}
+          scrollOffset={paletteScrollOffset}
+          maxVisible={PALETTE_MAX_VISIBLE}
+          selectedIndex={paletteIndex}
+        />
       ) : showConstructPicker ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          <Box gap={1} marginBottom={1}>
-            <Text bold color={colors.triforce}>{symbols.triforce} {constructPickerTitle}</Text>
-            <Text color={colors.text}>#{constructMention?.kind}:{constructMention?.query || ""}</Text>
-            {constructSearch.totalCount > 0 ? <Text dimColor>({constructSearch.totalCount})</Text> : null}
-          </Box>
-          <Box marginBottom={1}>
-            <Text dimColor>project: </Text>
-            <Text dimColor>{shortenPath(workspace)}</Text>
-          </Box>
-          {constructStatus ? (
-            <Box marginBottom={1}>
-              <Text color={constructStatusColor}>{constructStatus}</Text>
-            </Box>
-          ) : null}
-          {constructLoadError ? (
-            <Text color={colors.warning}>  construct index unavailable: {constructLoadError}</Text>
-          ) : null}
-          {constructStart > 0 ? (
-            <Text dimColor>  {symbols.triforceSmall} {constructStart} more above</Text>
-          ) : null}
-          {visibleConstructs.length === 0 && !constructLoadError ? (
-            <Box paddingY={1}>
-              <Text dimColor>  no constructs match that query</Text>
-            </Box>
-          ) : null}
-          {visibleConstructs.map((candidate, vi) => {
-            const i = vi + constructStart;
-            const isSelected = i === constructIndex;
-            const isAttached = attachedConstructRefs.some((ref) => (
-              ref.kind === candidate.kind && (ref.id ?? ref.query) === candidate.id
-            ));
-            const candidateMeta = [candidate.source, candidate.detail].filter(Boolean).join(" · ");
-            return (
-              <Box key={candidate.token} flexDirection="column">
-                <Box gap={1}>
-                  <Text color={isSelected ? colors.triforce : colors.dim}>
-                    {isSelected ? symbols.arrowRight : " "}
-                  </Text>
-                  <Text color={isSelected ? colors.text : colors.muted} bold={isSelected}>
-                    {candidate.token}
-                  </Text>
-                  <Text dimColor>{candidate.label}</Text>
-                  {isAttached ? <Text color={colors.success}>attached</Text> : null}
-                </Box>
-                {candidateMeta ? (
-                  <Box paddingLeft={2}>
-                    <Text color={isSelected ? colors.accent : colors.muted}>{candidateMeta}</Text>
-                  </Box>
-                ) : null}
-              </Box>
-            );
-          })}
-          {constructEnd < constructMatches.length ? (
-            <Text dimColor>  {symbols.triforceSmall} {constructMatches.length - constructEnd} more below</Text>
-          ) : null}
-          <Box marginTop={1}>
-            <Text dimColor>
-              type to refine {symbols.dot} ↑↓ navigate {symbols.dot} Tab/Enter attach
-              {constructSearch.ambiguous ? ` ${symbols.dot} ambiguous matches stay visible until you choose` : ""}
-            </Text>
-          </Box>
-        </Box>
-
-      /* ── File autocomplete ── */
+        <ConstructPicker
+          mention={constructMention}
+          search={constructSearch}
+          workspace={workspace}
+          loadError={constructLoadError}
+          attachedRefs={attachedConstructRefs}
+          scrollOffset={constructScrollOffset}
+          maxVisible={CONSTRUCT_MAX_VISIBLE}
+          selectedIndex={constructIndex}
+        />
       ) : showFilePicker ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          <Box gap={1} marginBottom={1}>
-            <Text bold color={colors.triforce}>{symbols.triforce} File reference</Text>
-            <Text color={colors.text}>@{fileMention?.query || ""}</Text>
-          </Box>
-          <Box marginBottom={1}>
-            <Text dimColor>workspace: </Text>
-            <Text dimColor>{shortenPath(workspace)}</Text>
-          </Box>
-          {fileLoadError ? (
-            <Text color={colors.warning}>  file index unavailable: {fileLoadError}</Text>
-          ) : null}
-          {fileStart > 0 ? (
-            <Text dimColor>  {symbols.triforceSmall} {fileStart} more above</Text>
-          ) : null}
-          {visibleFiles.length === 0 && !fileLoadError ? (
-            <Box paddingY={1}>
-              <Text dimColor>  no files match that query</Text>
-            </Box>
-          ) : null}
-          {visibleFiles.map((path, vi) => {
-            const i = vi + fileStart;
-            const isSelected = i === fileIndex;
-            const meta = attachmentMeta[path];
-            const isAttached = attachedFiles.includes(path);
-            return (
-              <Box key={path} gap={1}>
-                <Text color={isSelected ? colors.triforce : colors.dim}>
-                  {isSelected ? symbols.arrowRight : " "}
-                </Text>
-                <Text color={isSelected ? colors.text : colors.muted} bold={isSelected}>
-                  {basename(path)}
-                </Text>
-                <Text dimColor>{path}</Text>
-                {meta && meta.lines > 0 ? <Text dimColor>{meta.lines}L</Text> : null}
-                {isAttached ? <Text color={colors.success}>attached</Text> : null}
-              </Box>
-            );
-          })}
-          {fileEnd < fileMatches.length ? (
-            <Text dimColor>  {symbols.triforceSmall} {fileMatches.length - fileEnd} more below</Text>
-          ) : null}
-          <Box marginTop={1}>
-            <Text dimColor>type to refine {symbols.dot} ↑↓ navigate {symbols.dot} Tab/Enter attach</Text>
-          </Box>
-        </Box>
-
-      /* ── Command autocomplete ── */
+        <FilePicker
+          mention={fileMention}
+          matches={fileMatches}
+          workspace={workspace}
+          loadError={fileLoadError}
+          attachmentMeta={attachmentMeta}
+          attachedFiles={attachedFiles}
+          scrollOffset={fileScrollOffset}
+          maxVisible={FILE_MAX_VISIBLE}
+          selectedIndex={fileIndex}
+        />
       ) : showCompletions ? (
-        <Box
-          flexDirection="column"
-          borderStyle="double"
-          borderColor={colors.triforce}
-          paddingX={2}
-          marginBottom={1}
-        >
-          {compStart > 0 ? (
-            <Text dimColor>  {symbols.triforceSmall} {compStart} more above</Text>
-          ) : null}
-          {visibleCompletions.map((cmd, vi) => {
-            const i = vi + compStart;
-            const isSelected = i === selectedCompletion;
-            return (
-              <Box key={cmd.name} gap={1}>
-                <Text
-                  color={isSelected ? colors.triforce : colors.dim}
-                  bold={isSelected}
-                >
-                  {isSelected ? symbols.arrowRight : " "}
-                </Text>
-                <Text
-                  color={isSelected ? colors.text : colors.muted}
-                  bold={isSelected}
-                >
-                  {cmd.name.padEnd(14)}
-                </Text>
-                {cmd.args ? <Text color={isSelected ? colors.accent : colors.muted}>{cmd.args.padEnd(14)}</Text> : <Text>{"".padEnd(14)}</Text>}
-                <Text dimColor>{cmd.description}</Text>
-              </Box>
-            );
-          })}
-          {compEnd < completions.length ? (
-            <Text dimColor>  {symbols.triforceSmall} {completions.length - compEnd} more below</Text>
-          ) : null}
-        </Box>
+        <CommandCompletions completions={completions} selectedIndex={selectedCompletion} />
       ) : null}
 
       {!selector ? (

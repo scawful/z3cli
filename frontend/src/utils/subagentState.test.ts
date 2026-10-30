@@ -5,6 +5,7 @@ import {
   applySubagentEvent,
   buildSubagentForest,
   pruneFinishedSubagents,
+  selectAnimatedSubagentIds,
   type SubagentEntry,
 } from "./subagentState.js";
 
@@ -253,4 +254,14 @@ test("buildSubagentForest ignores parent cycles instead of recursing forever", (
   assert.equal(forest[0]!.children.length, 1);
   assert.equal(forest[0]!.children[0]!.entry.id, "b");
   assert.equal(forest[0]!.children[0]!.children.length, 0);
+});
+
+test("selectAnimatedSubagentIds caps animated spinners to the oldest running entries", () => {
+  let state: SubagentEntry[] = [];
+  for (const id of ["s1", "s2", "s3", "s4", "s5"]) {
+    state = applySubagentEvent(state, startEvent(id), 1000);
+  }
+  state = state.map((entry) => (entry.id === "s2" ? { ...entry, status: "done" as const } : entry));
+  assert.deepEqual([...selectAnimatedSubagentIds(state, 3)], ["s1", "s3", "s4"]);
+  assert.equal(selectAnimatedSubagentIds(state, 0).size, 0);
 });

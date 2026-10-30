@@ -27,14 +27,28 @@ export const KEYBOARD_LEGEND_MIN_ROWS = 22;
 /** Terminal columns below which the keyboard-legend footer is hidden. */
 export const KEYBOARD_LEGEND_MIN_COLS = 80;
 
+/** Terminal columns below which the StatusBar stacks onto two rows. */
+export const STATUS_BAR_STACK_BELOW_COLS = 100;
+
+/**
+ * Single source of truth for the StatusBar row count. Used both to pick the
+ * stacked layout and to reserve its extra transcript row.
+ */
+export function computeStatusBarRows(terminalWidth: number): number {
+  return terminalWidth < STATUS_BAR_STACK_BELOW_COLS ? 2 : 1;
+}
+
 export function computeTranscriptViewportHeight(
   terminalRows: number,
   showKeyboardLegend: boolean = true,
   showBackendErrorBanner = false,
+  statusBarRows = 1,
 ): number {
+  // TRANSCRIPT_RESERVED_SHELL_ROWS already counts one status bar row.
   const reserved = TRANSCRIPT_RESERVED_SHELL_ROWS +
     (showKeyboardLegend ? 1 : 0) +
-    (showBackendErrorBanner ? BACKEND_ERROR_BANNER_RESERVED_ROWS : 0);
+    (showBackendErrorBanner ? BACKEND_ERROR_BANNER_RESERVED_ROWS : 0) +
+    Math.max(0, statusBarRows - 1);
   return Math.max(TRANSCRIPT_MIN_VIEWPORT_HEIGHT, terminalRows - reserved);
 }
 
@@ -106,6 +120,44 @@ export function filterMessageGroups(
     const messages = group.messages.filter((message) => isTranscriptMessageVisible(message, visibility));
     if (messages.length === 0) return [];
     return [{ ...group, messages }];
+  });
+}
+
+/** How a bubble joins the same-speaker bubbles around it inside one turn. */
+export interface BubbleRhythm {
+  /** False when the previous non-tool message in the turn has the same speaker. */
+  showHeader: boolean;
+  /** The message directly above has the same speaker: no gap, the left rule continues. */
+  joinAbove: boolean;
+  /** The message directly below has the same speaker. */
+  joinBelow: boolean;
+}
+
+export const SOLO_BUBBLE_RHYTHM: BubbleRhythm = {
+  showHeader: true,
+  joinAbove: false,
+  joinBelow: false,
+};
+
+/** Speaker identity for header collapsing; tool rows have no speaker. */
+function bubbleSpeaker(message: Message | undefined): string | null {
+  if (!message || message.role === "tool") return null;
+  if (message.role === "assistant") return `assistant:${message.model ?? ""}`;
+  return message.role;
+}
+
+export function computeBubbleRhythm(messages: Message[]): BubbleRhythm[] {
+  let previousSpeaker: string | null = null;
+  return messages.map((message, index) => {
+    const speaker = bubbleSpeaker(message);
+    if (speaker === null) return SOLO_BUBBLE_RHYTHM;
+    const rhythm = {
+      showHeader: speaker !== previousSpeaker,
+      joinAbove: speaker === bubbleSpeaker(messages[index - 1]),
+      joinBelow: speaker === bubbleSpeaker(messages[index + 1]),
+    };
+    previousSpeaker = speaker;
+    return rhythm;
   });
 }
 
