@@ -161,6 +161,64 @@ class Z3edAddressingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("0x27", props["entrance"]["description"])
         self.assertIn("Hint: omit `spawn`", err)
 
+    async def test_minecart_audit_and_describe_room_schemas_and_hints(self) -> None:
+        import json as _json
+        import stat as _stat
+
+        big_rooms = [
+            {"room_id": i, "room_id_hex": f"0x{i:02X}", "track_collision_tiles": 0, "minecart_sprites": []}
+            for i in range(210)
+        ]
+        big_rooms[0x98] = {
+            "room_id": 0x98,
+            "room_id_hex": "0x98",
+            "track_collision_tiles": 24,
+            "minecart_sprites": [{"sprite_id": "0xA3", "x": 25, "y": 24}],
+        }
+        big_payload = _json.dumps({"Dungeon Minecart Audit": {"total_rooms_requested": 320, "rooms": big_rooms}})
+
+        audit_cmd = _command(
+            "dungeon-minecart-audit",
+            "dungeon-minecart-audit [--room <room_id>] [--all] [--only-issues] [--format <json|text>]",
+        )
+        audit_cmd["usage"] = "dungeon-minecart-audit --room <hex> [--all] [--only-issues] [--format <json|text>]"
+        describe_cmd = _command(
+            "dungeon-describe-room",
+            "dungeon-describe-room --room <room_id> [--include-objects] [--format <json|text>]",
+        )
+        describe_cmd["usage"] = "dungeon-describe-room --room <hex> [--include-objects] [--format <json|text>]"
+        schemas = {"commands": [audit_cmd, describe_cmd]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake = tmp_path / "z3ed"
+            out_file = tmp_path / "big_audit.json"
+            out_file.write_text(big_payload, encoding="utf-8")
+            script = (
+                "#!/bin/sh\n"
+                'if [ "$1" = "--export-schemas" ]; then\n'
+                f"  printf '%s\\n' {_json.dumps(schemas)!r}\n"
+                "  exit 0\n"
+                "fi\n"
+                f"cat {str(out_file)!r}\n"
+            )
+            fake.write_text(script, encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | _stat.S_IXUSR)
+            proj = RomProject.discover(workspace=tmp_path, env={})
+            bridge = Z3edBridge(proj, yaze_bin=fake)
+            await bridge.connect()
+            tools = {t["function"]["name"]: t for t in bridge.get_openai_tools()}
+            all_out = await bridge.call_tool("dungeon_minecart_audit", {"all": True})
+            issues_out = await bridge.call_tool("dungeon_minecart_audit", {"only_issues": True})
+
+        audit_desc = tools["dungeon_minecart_audit"]["function"]["description"]
+        describe_desc = tools["dungeon_describe_room"]["function"]["description"]
+        self.assertIn('Prefer passing room="0xNN"', audit_desc)
+        self.assertIn("only_issues=true", audit_desc)
+        self.assertIn("include_objects", describe_desc)
+        self.assertIn("0x98(sprites=1)", all_out)
+        self.assertIn("only_issues=true omits rooms", issues_out)
+
 
 if __name__ == "__main__":
     unittest.main()

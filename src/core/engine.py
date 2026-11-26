@@ -913,7 +913,18 @@ def _extract_xml_tool_calls(text: str) -> list[dict]:
     return result
 
 
-def _truncate_tool_result(result: str, max_chars: int) -> str:
+_LARGE_RESULT_HINTS = {
+    "dungeon_minecart_audit": (
+        'Hint: pass room="0xNN" (not all=true) or call dungeon_list_sprites(room="0xNN").'
+    ),
+    "dungeon_describe_room": (
+        'Hint: omit include_objects for overview/relationships, or call '
+        'dungeon_list_sprites(room="0xNN") to inspect sprites.'
+    ),
+}
+
+
+def _truncate_tool_result(result: str, max_chars: int, *, tool_name: str = "") -> str:
     """Truncate a tool result if it exceeds *max_chars*.
 
     Preserves the first and last portions of the result so the model
@@ -924,11 +935,12 @@ def _truncate_tool_result(result: str, max_chars: int) -> str:
     keep = max_chars // 2
     lines = result.splitlines()
     total_lines = len(lines)
-    return (
-        result[:keep]
-        + f"\n\n... [truncated {len(result) - max_chars} chars, {total_lines} total lines] ...\n\n"
-        + result[-keep:]
-    )
+    hint = _LARGE_RESULT_HINTS.get(tool_name, "")
+    marker = f"\n\n... [truncated {len(result) - max_chars} chars, {total_lines} total lines"
+    if hint:
+        marker += f" — {hint}"
+    marker += "] ...\n\n"
+    return result[:keep] + marker + result[-keep:]
 
 
 def summarize_tool_result_for_history(
@@ -1982,7 +1994,7 @@ class ChatEngine:
                 state.grounded_tool_results += 1
 
             # Truncate large results in live history only past max_tool_result.
-            history_result = _truncate_tool_result(post_result, max_tool_result)
+            history_result = _truncate_tool_result(post_result, max_tool_result, tool_name=tc["name"])
             self.messages.append({
                 "role": "tool",
                 "tool_call_id": tc_id,

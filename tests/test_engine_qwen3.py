@@ -261,6 +261,18 @@ class ToolGuidancePromptTests(unittest.TestCase):
         self.assertIn("Workspace symbols (4 of 4):", result)
         self.assertIn("... (+1 more matches)", result)
 
+    def test_truncate_tool_result_adds_targeted_room_hints(self) -> None:
+        from core.engine import _truncate_tool_result
+
+        payload = "x" * 500
+        audit_trunc = _truncate_tool_result(payload, 100, tool_name="dungeon_minecart_audit")
+        desc_trunc = _truncate_tool_result(payload, 100, tool_name="dungeon_describe_room")
+        plain_trunc = _truncate_tool_result(payload, 100, tool_name="other_tool")
+
+        self.assertIn('pass room="0xNN"', audit_trunc)
+        self.assertIn("omit include_objects", desc_trunc)
+        self.assertNotIn("Hint:", plain_trunc)
+
     def test_oracle_answer_after_grounding_prompt_skips_exhaustive_debug_turns(self) -> None:
         prompt = build_oracle_answer_after_grounding_prompt("Investigate why this minecart regression happens step by step.")
 

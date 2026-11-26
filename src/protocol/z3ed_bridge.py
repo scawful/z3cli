@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import os
 import re
 import shutil
@@ -66,6 +67,51 @@ def lorom_snes_to_pc(text: str) -> int:
     if bank in (0x7E, 0x7F) or offset < 0x8000:
         raise ValueError(f"{text} is not a LoROM ROM address (WRAM/IO/low half of bank)")
     return ((bank & 0x7F) << 15) | (offset & 0x7FFF)
+
+
+def _annotate_large_audit_output(z3ed_name: str, arguments: dict[str, Any], out: str) -> str:
+    """Add compact room-index / usage hints to oversized minecart audit outputs."""
+    if z3ed_name != "dungeon-minecart-audit":
+        return out
+    prefix = ""
+    if arguments.get("all") and len(out) > 12000:
+        try:
+            parsed = json.loads(out)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            audit = parsed.get("Dungeon Minecart Audit")
+            rooms = audit.get("rooms") if isinstance(audit, dict) else None
+            if isinstance(rooms, list):
+                matches: list[str] = []
+                for room in rooms:
+                    if not isinstance(room, dict):
+                        continue
+                    sprites = room.get("minecart_sprites") or []
+                    tracks = int(room.get("track_collision_tiles") or 0)
+                    if not sprites and tracks <= 0:
+                        continue
+                    rid = str(room.get("room_id_hex") or room.get("room_id") or "").strip()
+                    if not rid:
+                        continue
+                    if sprites:
+                        matches.append(f"{rid}(sprites={len(sprites)})")
+                    else:
+                        matches.append(f"{rid}(tracks={tracks})")
+                summary_list = ", ".join(matches) if matches else "none detected"
+                prefix = (
+                    f"[z3cli] dungeon_minecart_audit(all=true) returned {len(out)} chars and will truncate in history. "
+                    f"Minecart/track rooms: {summary_list}. Query dungeon_minecart_audit(room=\"0xNN\") or "
+                    "dungeon_list_sprites(room=\"0xNN\") directly.\n"
+                )
+    suffix = ""
+    if arguments.get("only_issues"):
+        suffix = (
+            "\n[z3cli] Note: only_issues=true omits rooms whose minecarts have no audit warnings. "
+            'Pass room="0xNN" (with only_issues omitted/false) or call dungeon_list_sprites(room="0xNN") '
+            "to check whether a specific room contains minecarts."
+        )
+    return f"{prefix}{out}{suffix}"
 
 
 def _strip_ansi(text: str) -> str:
@@ -192,6 +238,35 @@ class Z3edBridge:
                         "(0x00-0x06). Leave false or omit for regular dungeon entrance IDs "
                         "(0x00-0x84, e.g. 0x27)."
                     )
+            elif tool.z3ed_name == "dungeon-minecart-audit":
+                schema = copy.deepcopy(schema)
+                function = schema["function"]
+                function["description"] = (
+                    function.get("description", "")
+                    + ' Prefer passing room="0xNN" for a specific room; all=true dumps all 320 rooms '
+                      "(~100 KB) and truncates. Never rely on only_issues=true to check whether a "
+                      "room has a minecart because it omits valid rooms."
+                ).strip()
+                props = function.get("parameters", {}).get("properties", {})
+                if "all" in props:
+                    props["all"]["description"] = (
+                        props["all"].get("description", "")
+                        + ' Avoid all=true when inspecting a known room; pass room="0xNN" instead.'
+                    ).strip()
+                if "only_issues" in props:
+                    props["only_issues"]["description"] = (
+                        props["only_issues"].get("description", "")
+                        + " Omits valid minecart rooms that have no warnings; do not use to check presence."
+                    ).strip()
+            elif tool.z3ed_name == "dungeon-describe-room":
+                schema = copy.deepcopy(schema)
+                function = schema["function"]
+                function["description"] = (
+                    function.get("description", "")
+                    + " Omit include_objects (or set false) for room summaries/relationships because "
+                      "include_objects=true outputs 30-50 KB of object JSON; use "
+                      "dungeon_list_sprites(room=...) to inspect room sprites."
+                ).strip()
             schemas.append(schema)
         return schemas
 
@@ -307,6 +382,7 @@ class Z3edBridge:
                     "\n[z3cli] Symbols from asar namespaces carry their prefix in the .mlb; "
                     f"try name=Oracle_{name}."
                 )
+        out = _annotate_large_audit_output(tool.z3ed_name, arguments, out)
         return f"{note}\n{out}" if note else out
 
     @staticmethod
