@@ -110,6 +110,15 @@ class SubagentBridge:
 
     def get_openai_tools(self) -> list[dict]:
         available = self.available_model_names()
+        model_prop: dict[str, object] = {
+            "type": "string",
+            "description": (
+                "Name of the specialist model to spawn. "
+                f"Available: {', '.join(available) if available else '(none configured)'}"
+            ),
+        }
+        if available:
+            model_prop["enum"] = available
         return [
             {
                 "type": "function",
@@ -125,14 +134,7 @@ class SubagentBridge:
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "model": {
-                                "type": "string",
-                                "description": (
-                                    "Name of the specialist model to spawn. "
-                                    f"Available: {', '.join(available) if available else '(none configured)'}"
-                                ),
-                                "enum": available if available else None,
-                            },
+                            "model": model_prop,
                             "prompt": {
                                 "type": "string",
                                 "description": (
