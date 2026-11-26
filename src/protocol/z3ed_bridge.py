@@ -178,6 +178,20 @@ class Z3edBridge:
                             "Hex string (\"0x28\", \"$28\", or bare hex \"28\"); "
                             "if given as a decimal integer (e.g. 40) it is converted to hex."
                         )
+            if tool.z3ed_name == "dungeon-get-entrance":
+                schema = copy.deepcopy(schema)
+                props = schema["function"].get("parameters", {}).get("properties", {})
+                if "entrance" in props:
+                    props["entrance"]["description"] = (
+                        'Dungeon entrance ID in hex (e.g. "0x27") or decimal. '
+                        "Leave `spawn` false or omitted for regular dungeon entrances."
+                    )
+                if "spawn" in props:
+                    props["spawn"]["description"] = (
+                        "ONLY set true when querying one of the 7 starting spawn points "
+                        "(0x00-0x06). Leave false or omit for regular dungeon entrance IDs "
+                        "(0x00-0x84, e.g. 0x27)."
+                    )
             schemas.append(schema)
         return schemas
 
@@ -259,7 +273,17 @@ class Z3edBridge:
         stderr = _strip_ansi(stderr_bytes.decode("utf-8", errors="replace")).strip()
         if proc.returncode not in (0, None):
             body = stderr or _strip_ansi(stdout).strip() or "(no output)"
-            return f"Error: z3ed {tool.z3ed_name} exit={proc.returncode}: {body}"
+            err = f"Error: z3ed {tool.z3ed_name} exit={proc.returncode}: {body}"
+            if (
+                tool.z3ed_name == "dungeon-get-entrance"
+                and arguments.get("spawn")
+                and "spawn point" in body.lower()
+            ):
+                err += (
+                    " Hint: omit `spawn` (or pass `spawn: false`) when querying a regular "
+                    "dungeon entrance ID instead of a 0x00-0x06 spawn point."
+                )
+            return err
         # Prefer stdout (JSON/text payload). Fold any stderr warning lines in.
         out = stdout.strip()
         if stderr:

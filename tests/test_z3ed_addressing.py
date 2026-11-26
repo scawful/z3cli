@@ -122,6 +122,45 @@ class Z3edAddressingTests(unittest.IsolatedAsyncioTestCase):
         # z3ed reads "$28" as hex too, so either the raw or the 0x form reaches room 0x28.
         self.assertTrue(any(form in lines[2] for form in ("--room=0x28", "--room=$28")), lines[2])
 
+    async def test_dungeon_get_entrance_clarifies_spawn_and_appends_hint(self) -> None:
+        import json as _json
+        import stat as _stat
+
+        schemas = {
+            "commands": [
+                _command(
+                    "dungeon-get-entrance",
+                    "dungeon-get-entrance --entrance <entrance_id> [--spawn] [--format <json|text>]",
+                )
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake = tmp_path / "z3ed"
+            script = (
+                "#!/bin/sh\n"
+                'if [ "$1" = "--export-schemas" ]; then\n'
+                f"  printf '%s\\n' {_json.dumps(schemas)!r}\n"
+                "  exit 0\n"
+                "fi\n"
+                'echo "Error: Dungeon spawn point ID 39 out of range (0x00-0x06)." >&2\n'
+                "exit 1\n"
+            )
+            fake.write_text(script, encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | _stat.S_IXUSR)
+            proj = RomProject.discover(workspace=tmp_path, env={})
+            bridge = Z3edBridge(proj, yaze_bin=fake)
+            await bridge.connect()
+            schema = next(
+                t for t in bridge.get_openai_tools() if t["function"]["name"] == "dungeon_get_entrance"
+            )
+            props = schema["function"]["parameters"]["properties"]
+            err = await bridge.call_tool("dungeon_get_entrance", {"entrance": "0x27", "spawn": True})
+
+        self.assertIn("0x00-0x06", props["spawn"]["description"])
+        self.assertIn("0x27", props["entrance"]["description"])
+        self.assertIn("Hint: omit `spawn`", err)
+
 
 if __name__ == "__main__":
     unittest.main()
