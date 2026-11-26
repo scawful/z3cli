@@ -249,7 +249,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(
                 names,
-                ["oracle-fast", "oracle", "din", "nayru", "navi"],
+                ["oracle", "oracle-fast", "din", "nayru", "navi"],
             )
             self.assertNotIn("avatar-debugger", names)
             self.assertNotIn("claude-sonnet", names)
@@ -314,7 +314,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         ):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle-fast", "oracle", "oracle-pro"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-pro", "oracle-fast"])
 
     def test_build_ready_params_hides_unavailable_local_models(self) -> None:
         state = ServeState()
@@ -339,7 +339,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         ]), patch("app.shared_runtime.loaded_models", return_value=[]):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle-fast", "oracle", "oracle-pro"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-pro", "oracle-fast"])
 
     def test_build_ready_params_keeps_active_specialist_visible_in_primary_picker(self) -> None:
         state = ServeState()
@@ -356,7 +356,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         ):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle-fast", "oracle", "nayru"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-fast", "nayru"])
 
     def test_build_ready_params_surfaces_hidden_14b_slot_from_quantized_available_key(self) -> None:
         state = ServeState()

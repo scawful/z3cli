@@ -1511,6 +1511,30 @@ def build_tool_bias_prompt(
     return "\n".join(lines)
 
 
+def build_harness_capabilities_prompt(bridge: ToolBridge | None) -> str:
+    """Summarize native AFS/skills and model-agnostic frontier CLI escalation."""
+    if bridge is None:
+        return ""
+    tool_names = {
+        str(tool.get("function", {}).get("name") or "")
+        for tool in bridge.get_openai_tools()
+        if isinstance(tool, dict)
+    }
+    lines: list[str] = []
+    if tool_names & {"list_skills", "read_skill", "afs_overview", "afs_search"}:
+        lines.append(
+            "Harness knowledge & skills: use `list_skills` / `read_skill` on demand before guessing domain conventions, "
+            "and `afs_overview` / `afs_search` to retrieve workspace history, handoffs, or knowledge notes."
+        )
+    if tool_names & {"list_frontier_surfaces", "ask_frontier_agent"}:
+        lines.append(
+            "Frontier CLI subagents (unpinned): handle file reads, symbols, ASM lookup, builds, and Mesen2 checks locally first. "
+            "Use `list_frontier_surfaces` or `ask_frontier_agent(surface='auto', read_only=true)` only when blocked after local checks, "
+            "debugging cross-bank/crash ambiguity, or seeking an independent review. Leave `model` empty so each CLI uses its own default."
+        )
+    return "\n".join(lines)
+
+
 def build_local_identity_prompt(model: ModelConfig) -> str:
     """Return an identity guardrail for locally hosted models."""
     if not model.is_local:

@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app import workbench
 
@@ -292,6 +293,22 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(res["promoted"], "a")
             finally:
                 workbench.DEFAULT_REGISTRY = orig
+
+    async def test_dispatches_frontier_surfaces(self) -> None:
+        with patch(
+            "app.workbench.discover_frontier_surfaces",
+            return_value={
+                "ok": True,
+                "surfaces": [{"name": "agy", "available": True, "model_policy": "cli_default_unpinned"}],
+                "available_names": ["agy"],
+                "preferred_default": "agy",
+                "guidance": "Stay local first.",
+            },
+        ):
+            res = await workbench.dispatch("workbench/frontier_surfaces", {})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["preferred_default"], "agy")
+        self.assertEqual(res["surfaces"][0]["model_policy"], "cli_default_unpinned")
 
     async def test_unknown_method_raises(self) -> None:
         with self.assertRaises(workbench.WorkbenchError):

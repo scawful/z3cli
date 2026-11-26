@@ -30,6 +30,7 @@ from core.afs_context import (
 from core.config import load_project_context
 from core.provider import LocalProvider
 from core.session import list_sessions as list_core_sessions
+from protocol.frontier_cli_bridge import discover_frontier_surfaces
 
 DEFAULT_STATUS_DIR = Path(os.environ.get("MESEN2_STATUS_DIR", "/tmp"))
 DEFAULT_ORACLE_WORKSPACE = Path.home() / "src" / "hobby" / "oracle-of-secrets"
@@ -594,6 +595,12 @@ async def workbench_context_warm(
     }
 
 
+def workbench_frontier_surfaces(params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return available unpinned frontier CLI surfaces ('agy', 'claude', 'codex') and guidance."""
+    del params
+    return discover_frontier_surfaces()
+
+
 async def dispatch(method: str, params: dict[str, Any] | None) -> Any:
     """Handle one ``workbench/<name>`` request; raises WorkbenchError on bad input."""
     params = params if isinstance(params, dict) else {}
@@ -621,4 +628,6 @@ async def dispatch(method: str, params: dict[str, Any] | None) -> Any:
         return await workbench_afs_context(params)
     if name == "context_warm":
         return await workbench_context_warm(params)
+    if name == "frontier_surfaces":
+        return workbench_frontier_surfaces(params)
     raise WorkbenchError(f"Unknown method: {method}")

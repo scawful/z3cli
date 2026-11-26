@@ -423,8 +423,8 @@ def _orchestrator_routing_payload(state: ServeState) -> tuple[str, bool, list[di
         broadcast_models=state.broadcast_models,
         backend_name=state.backend_name,
         llamacpp_model=state.llamacpp_model,
-        temperature=0.2,
-        max_tokens=1024,
+        temperature=state.temperature,
+        max_tokens=state.max_tokens,
         orchestrator_model=state.orchestrator_model,
     )
 
@@ -595,6 +595,8 @@ class ServeState:
         self.mcp_path = MCP_CONFIG_PATH
         self.models, self.routers = {}, {}
         self.active_model = DEFAULT_ACTIVE_MODEL
+        self.temperature = 0.2
+        self.max_tokens = 1024
         self.mode = "manual"
         self.workspace = DEFAULT_WORKSPACE
         self.rom_path: Path | None = DEFAULT_ROM
@@ -1348,6 +1350,8 @@ def parse_serve_args(args: list[str]) -> argparse.Namespace:
     parser.add_argument("--mode", default="manual")
     parser.add_argument("--orchestrator", default="", help="Model to use as orchestrator planner (empty = auto-select)")
     parser.add_argument("--broadcast-models", default=",".join(DEFAULT_BROADCAST_MODELS))
+    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--tools", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--lsp-context", choices=LSP_CONTEXT_MODES, default="auto")
     parser.add_argument("--auto-load", action=argparse.BooleanOptionalAction, default=True)
@@ -1380,6 +1384,8 @@ async def init_state(
     state.host = parsed.host
     state.port = parsed.port
     state.active_model = parsed.model
+    state.temperature = float(parsed.temperature)
+    state.max_tokens = int(parsed.max_tokens)
     mode, _alias = normalize_mode(str(parsed.mode))
     if mode in VALID_MODES:
         state.mode = mode
@@ -2163,8 +2169,8 @@ def _route_preview_payload(state: ServeState, prompt: str) -> dict[str, object]:
         broadcast_models=state.broadcast_models,
         backend_name=state.backend_name,
         llamacpp_model=state.llamacpp_model,
-        temperature=0.2,
-        max_tokens=1024,
+        temperature=state.temperature,
+        max_tokens=state.max_tokens,
         orchestrator_model=state.orchestrator_model,
     )
     ensure_targets_available(targets)

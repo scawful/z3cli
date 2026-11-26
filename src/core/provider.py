@@ -167,7 +167,8 @@ class LocalProvider:
     and Ollama's OpenAI-compatible API.
     """
 
-    def __init__(self, api_base: str, timeout: float = 300.0):
+    def __init__(self, api_base: str, timeout: float = 300.0, *, seed: int | None = None):
+        self.set_seed(seed)
         self._api_base = api_base.rstrip("/")
         self._client = httpx.AsyncClient(
             base_url=self._api_base, timeout=timeout,
@@ -176,6 +177,11 @@ class LocalProvider:
     @property
     def name(self) -> str:
         return "local"
+
+    def set_seed(self, seed: int | None) -> None:
+        if seed is not None and type(seed) is not int:
+            raise ValueError("Local provider seed must be an integer or None")
+        self._seed = seed
 
     async def stream(
         self,
@@ -189,6 +195,8 @@ class LocalProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if self._seed is not None:
+            payload["seed"] = self._seed
         if request.disable_reasoning_prefill:
             # LM Studio renders Qwen3.5/3.8 templates with thinking on unless told otherwise.
             payload["reasoning_effort"] = "none"
@@ -376,6 +384,8 @@ class LocalProvider:
             "temperature": temperature,
             "stream": False,
         }
+        if self._seed is not None:
+            payload["seed"] = self._seed
         if stop:
             payload["stop"] = stop
         request_kwargs: dict = {}

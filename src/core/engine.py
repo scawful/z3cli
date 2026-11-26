@@ -1209,7 +1209,7 @@ class ChatEngine:
 
     async def chat(
         self,
-        message: str,
+        message: str | list[dict],
         model_id: str,
         system: str = "",
         temperature: float = 0.3,
@@ -1249,7 +1249,8 @@ class ChatEngine:
         # ``use_tools`` controls native provider tool schemas. Some local
         # Qwen lanes use manual XML calls instead, so execution permission is a
         # separate gate.
-        allow_tool_execution = use_tools if allow_manual_tool_calls is None else allow_manual_tool_calls
+        allow_manual_execution = use_tools if allow_manual_tool_calls is None else allow_manual_tool_calls
+        allow_tool_execution = use_tools or allow_manual_execution
         base_system = system
         round_system = base_system
         if round_system:
@@ -1306,7 +1307,7 @@ class ChatEngine:
             # Fallback path: some local models emit tool calls as XML in
             # reasoning content rather than in the tool_calls delta.
             tool_calls = output.tool_calls if allow_tool_execution else []
-            if allow_tool_execution and not tool_calls and output.content:
+            if allow_tool_execution and allow_manual_execution and not tool_calls and output.content:
                 xml_calls = _extract_xml_tool_calls(
                     _strip_think_for_tool_parsing(output.content),
                 )

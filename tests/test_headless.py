@@ -18,7 +18,7 @@ from app.headless import (
     run_headless,
 )
 from app.launcher import is_headless_invocation
-from app.serve import ServeState
+from app.serve import ServeState, parse_serve_args, shutdown_state
 from core.config import ModelConfig
 from core.engine import DoneEvent, ErrorEvent, TextEvent
 from core.session import Session
@@ -41,6 +41,19 @@ class FailingEngine:
     async def chat(self, **kwargs):
         del kwargs
         yield ErrorEvent("backend returned 500")
+
+
+class CaptureEngine:
+    def __init__(self) -> None:
+        self.captured_kwargs: list[dict] = []
+
+    def cancel(self) -> None:
+        return None
+
+    async def chat(self, **kwargs):
+        self.captured_kwargs.append(kwargs)
+        yield TextEvent("ok")
+        yield DoneEvent(prompt_tokens=2, completion_tokens=3)
 
 
 class HeadlessArgTests(unittest.TestCase):
@@ -150,12 +163,26 @@ class RunHeadlessTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_init_state(_args, *, defer_tool_bridge=False, sink=None):
             del defer_tool_bridge
+            parsed = parse_serve_args(_args)
             state = ServeState()
             if sink is not None:
                 state.sink = sink
             state.workspace = workspace
             state.tools_enabled = False
-            state.models = {"nayru": ModelConfig(name="nayru", model_id="nayru", role="analysis")}
+            state.temperature = float(parsed.temperature)
+            state.max_tokens = int(parsed.max_tokens)
+            backend_name = str(parsed.backend).lower()
+            if backend_name in ("studio", "llamacpp", "mock"):
+                state.backend_name = backend_name
+            state.llamacpp_model = parsed.llamacpp_model
+            state.models = {
+                "nayru": ModelConfig(name="nayru", model_id="nayru", role="analysis"),
+                parsed.llamacpp_model: ModelConfig(
+                    name=parsed.llamacpp_model,
+                    model_id=parsed.llamacpp_model,
+                    role="fast local main model",
+                ),
+            }
             state.active_model = "nayru"
             state.session = Session(workspace / "sessions")
             state.session.start(
@@ -206,6 +233,68 @@ class RunHeadlessTests(unittest.IsolatedAsyncioTestCase):
         with patch("sys.stderr", new=io.StringIO()):
             code, _out, _err = await self._run(["--prompt", "hi", "--tool-policy", "maybe"], AnswerEngine())
         self.assertEqual(code, EXIT_SETUP)
+
+    async def test_signal_handler_unsupported_runs_turn_and_shuts_down(self) -> None:
+        loop = asyncio.get_running_loop()
+        shutdown_calls = 0
+
+        async def tracked_shutdown(state):
+            nonlocal shutdown_calls
+            shutdown_calls += 1
+            await shutdown_state(state)
+
+        with patch.object(loop, "add_signal_handler", side_effect=NotImplementedError), patch(
+            "app.serve.shutdown_state", side_effect=tracked_shutdown
+        ):
+            code, out, _err = await self._run(
+                ["--headless", "--prompt", "where does Link start?"],
+                AnswerEngine(),
+            )
+
+        self.assertEqual(code, EXIT_ANSWERED)
+        self.assertEqual(shutdown_calls, 1)
+        lines = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual(lines[-1]["method"], "headless/result")
+        self.assertEqual(lines[-1]["params"]["exit_code"], EXIT_ANSWERED)
+        self.assertIn("$7E0022", lines[-1]["params"]["answer"])
+
+    async def test_sampling_flags_carried_to_engine(self) -> None:
+        engine = CaptureEngine()
+        code, _out, _err = await self._run(
+            [
+                "--headless",
+                "--prompt",
+                "test sampling",
+                "--backend",
+                "llamacpp",
+                "--temperature",
+                "0.73",
+                "--max-tokens",
+                "17",
+            ],
+            engine,
+        )
+        self.assertEqual(code, EXIT_ANSWERED)
+        self.assertEqual(len(engine.captured_kwargs), 1)
+        self.assertEqual(engine.captured_kwargs[0]["temperature"], 0.73)
+        self.assertEqual(engine.captured_kwargs[0]["max_tokens"], 17)
+
+    async def test_sampling_flags_keep_serve_defaults_when_omitted(self) -> None:
+        engine = CaptureEngine()
+        code, _out, _err = await self._run(
+            [
+                "--headless",
+                "--prompt",
+                "test defaults",
+                "--backend",
+                "llamacpp",
+            ],
+            engine,
+        )
+        self.assertEqual(code, EXIT_ANSWERED)
+        self.assertEqual(len(engine.captured_kwargs), 1)
+        self.assertEqual(engine.captured_kwargs[0]["temperature"], 0.2)
+        self.assertEqual(engine.captured_kwargs[0]["max_tokens"], 1024)
 
 
 if __name__ == "__main__":

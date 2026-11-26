@@ -161,30 +161,65 @@ async def run_headless(
         stderr.write(f"warning: {warning}\n")
 
     request_id = _next_request_id(state)
-    turn = asyncio.create_task(
-        run_budgeted_chat_request(state, {"message": prompt}, request_id=request_id),
-        name=f"headless:{request_id}",
-    )
     interrupted = False
+    turn: asyncio.Task[None] | None = None
+    signal_handler_installed = False
+    old_sigint_handler = None
 
     def on_interrupt() -> None:
         # First Ctrl+C asks the engine to stop; a second one abandons the turn.
         nonlocal interrupted
         if interrupted:
-            turn.cancel()
+            if turn is not None and not turn.done():
+                turn.cancel()
             return
         interrupted = True
         state.cancel_count += 1
         state.mark_request_cancelled(request_id)
 
     loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGINT, on_interrupt)
     try:
-        await turn
-    except asyncio.CancelledError:
-        pass
+        try:
+            loop.add_signal_handler(signal.SIGINT, on_interrupt)
+            signal_handler_installed = True
+        except (NotImplementedError, RuntimeError):
+            try:
+                def _sigint_handler(signum: int, frame: object) -> None:
+                    loop.call_soon_threadsafe(on_interrupt)
+
+                old_sigint_handler = signal.signal(signal.SIGINT, _sigint_handler)
+                signal_handler_installed = True
+            except (ValueError, AttributeError):
+                pass
+
+        turn = asyncio.create_task(
+            run_budgeted_chat_request(state, {"message": prompt}, request_id=request_id),
+            name=f"headless:{request_id}",
+        )
+        try:
+            await turn
+        except asyncio.CancelledError:
+            pass
     finally:
-        loop.remove_signal_handler(signal.SIGINT)
+        if signal_handler_installed:
+            if old_sigint_handler is not None:
+                try:
+                    signal.signal(signal.SIGINT, old_sigint_handler)
+                except (ValueError, AttributeError):
+                    pass
+            else:
+                try:
+                    loop.remove_signal_handler(signal.SIGINT)
+                except (NotImplementedError, RuntimeError):
+                    pass
+        if turn is not None and not turn.done():
+            turn.cancel()
+            try:
+                await turn
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
         await shutdown_state(state)
 
     code = exit_code_for(sink, state, interrupted=interrupted)

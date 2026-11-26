@@ -8,10 +8,11 @@ installs a sink that writes JSONL and records the outcome for an exit code.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 import sys
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.ipc_schema import (
@@ -33,6 +34,7 @@ from app.runtime import (
     ORCHESTRATOR_MODE,
     add_attachment_context_packs,
     add_construct_context_packs,
+    build_harness_capabilities_prompt,
     build_harness_prompt,
     build_local_identity_prompt,
     build_oracle_answer_after_grounding_prompt,
@@ -73,6 +75,7 @@ from core.engine import (
     ToolCallEvent, ToolResultEvent, summarize_tool_result_for_history,
 )
 from core.oracle_teacher_router import build_teacher_router_system_prompt
+from core.provider import encode_image_content_part
 from core.subagent_bridge import SubagentBridge
 from core.tool_bridge import CompositeBridge, ToolBridge
 
@@ -98,6 +101,37 @@ _REASONING_PREFIX_RE = re.compile(
 
 def _normalize_paragraph_key(text: str) -> str:
     return " ".join(text.split()).strip().lower()
+
+
+_FORBIDDEN_IMAGE_SEGMENTS = frozenset({".ssh", ".gnupg", ".aws", ".kube"})
+
+
+def _resolve_chat_images(
+    workspace: Path,
+    raw_images: Any,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Validate optional `images` RPC entries and encode them as `image_url` blocks."""
+    if not raw_images or not isinstance(raw_images, list):
+        return [], []
+    ws_root = workspace.expanduser().resolve()
+    parts: list[dict[str, Any]] = []
+    accepted_paths: list[str] = []
+    for item in raw_images[:8]:
+        raw_path = str(item.get("path", "") if isinstance(item, dict) else item or "").strip()
+        if not raw_path:
+            continue
+        path_obj = Path(raw_path).expanduser()
+        if ".." in path_obj.parts:
+            raise ValueError(f"Image path cannot contain '..': {raw_path!r}")
+        if {part.lower() for part in path_obj.parts} & _FORBIDDEN_IMAGE_SEGMENTS:
+            raise ValueError(f"Refusing image inside protected directory: {raw_path!r}")
+        candidate = path_obj if path_obj.is_absolute() else (ws_root / path_obj)
+        resolved = candidate.resolve()
+        if not path_obj.is_absolute() and not resolved.is_relative_to(ws_root):
+            raise ValueError(f"Relative image path must stay inside workspace: {raw_path!r}")
+        parts.append(encode_image_content_part(resolved))
+        accepted_paths.append(str(resolved))
+    return parts, accepted_paths
 
 
 def _is_hidden_reasoning_paragraph(text: str) -> bool:
@@ -339,6 +373,10 @@ async def handle_chat(
     message = str(params.get("message", ""))
     requested_attachments = params.get("attachments")
     requested_construct_refs = params.get("construct_refs")
+    try:
+        image_parts, image_paths = _resolve_chat_images(state.workspace, params.get("images"))
+    except ValueError as exc:
+        raise ValueError(f"invalid images attachment: {exc}") from exc
     requested_model = params.get("model")
     active_model = state.active_model
     _alias = ""
@@ -384,6 +422,11 @@ async def handle_chat(
             ref_entry["label"] = str(item["label"])
         construct_ref_meta.append(ref_entry)
 
+    raw_temperature = params.get("temperature")
+    temperature = float(raw_temperature) if raw_temperature is not None else state.temperature
+    raw_max_tokens = params.get("max_tokens")
+    max_tokens = int(raw_max_tokens) if raw_max_tokens is not None else state.max_tokens
+
     targets, decisions = resolve_targets_with_reason(
         models=state.models,
         routers=state.routers,
@@ -393,8 +436,8 @@ async def handle_chat(
         broadcast_models=state.broadcast_models,
         backend_name=state.backend_name,
         llamacpp_model=state.llamacpp_model,
-        temperature=0.2,
-        max_tokens=1024,
+        temperature=temperature,
+        max_tokens=max_tokens,
         orchestrator_model=state.orchestrator_model,
     )
     if request_id:
@@ -460,7 +503,7 @@ async def handle_chat(
     # Record user message to session
     is_first_message = state.session.message_count == 0
     for target, target_engine_message, _target_focus_context, oracle_context, _forced_reply in target_turns:
-        state.session.append_engine_msg(target.name, {
+        session_user_msg: dict[str, Any] = {
             "role": "user",
             "content": target_engine_message,
             "display_content": message,
@@ -468,7 +511,10 @@ async def handle_chat(
             "construct_refs": construct_ref_meta,
             "turn_id": turn_id,
             "request_id": request_id,
-        })
+        }
+        if image_paths:
+            session_user_msg["images"] = image_paths
+        state.session.append_engine_msg(target.name, session_user_msg)
         for record in build_oracle_prefetch_session_records(message, oracle_context):
             state.session.append_engine_msg(target.name, {
                 "role": "assistant",
@@ -587,6 +633,10 @@ async def handle_chat(
         ]
         if state.mode == ORCHESTRATOR_MODE:
             system_parts.append(_build_orchestrator_catalog(state, target))
+        if tools_available and not use_lean_llamacpp_prompt(state):
+            capabilities_prompt = build_harness_capabilities_prompt(effective_bridge)
+            if capabilities_prompt:
+                system_parts.append(capabilities_prompt)
         oracle_coder_prompt = build_oracle_coder_prompt(target, message, state.models)
         if oracle_coder_prompt:
             system_parts.append(oracle_coder_prompt)
@@ -604,9 +654,12 @@ async def handle_chat(
         assistant_tool_results: list[tuple[str, str]] = []
         target_done = False
         saw_error = False
+        chat_input: str | list[dict[str, Any]] = engine_message
+        if image_parts:
+            chat_input = [{"type": "text", "text": engine_message}, *image_parts]
         try:
             async for event in engine.chat(
-                message=engine_message,
+                message=chat_input,
                 model_id=request_name,
                 system=system,
                 temperature=target.temperature,
