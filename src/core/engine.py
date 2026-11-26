@@ -21,7 +21,13 @@ from core.provider import (
     CompletionRequest, CompletionChunk, LocalProvider, Provider, ProviderError,
     create_provider,
 )
-from core.tool_bridge import ToolBridge
+from core.tool_bridge import (
+    _DRY_RUN_KEY,
+    _WRITE_ARG_KEYS,
+    ToolBridge,
+    _arg_key,
+    _is_write_tool,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +130,8 @@ class _ChatState:
     halt: bool = False
     denied_tool_calls: int = 0
     denied_signatures: set[tuple[str, str]] = field(default_factory=set)
+    seen_readonly_tool_calls: dict[tuple[str, str], int] = field(default_factory=dict)
+    force_answer_next_round: bool = False
     round_stats: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -1049,6 +1057,7 @@ def _tool_result_is_substantive_evidence(tool_name: str, result: str) -> bool:
     if lowered.startswith((
         "error:",
         "error ",
+        "loop detected:",
         "[tool call denied",
         "[tool execution error]",
         "[tool execution timed out",
@@ -1061,6 +1070,72 @@ def _tool_result_is_substantive_evidence(tool_name: str, result: str) -> bool:
     if isinstance(parsed, dict) and parsed.get("ok") is False:
         return False
     return True
+
+
+_MUTATING_TOOL_TOKENS = frozenset({
+    "write",
+    "edit",
+    "patch",
+    "apply",
+    "delete",
+    "remove",
+    "create",
+    "save",
+    "set",
+    "reset",
+    "step",
+    "press",
+    "input",
+    "load",
+    "exec",
+    "shell",
+    "bash",
+    "terminal",
+})
+
+
+def _tool_exempt_from_dup_guard(tool_name: str) -> bool:
+    """Return True for tools that maintain their own loop guard (e.g., tool_search)."""
+    return str(tool_name or "").strip().lower() == "tool_search"
+
+
+def _is_mutating_tool(
+    tool_name: str,
+    args: dict[str, Any],
+    bridge: ToolBridge | None = None,
+) -> bool:
+    """Return True when *tool_name* / *args* can mutate workspace or emulator state."""
+    for key, val in args.items():
+        norm_key = _arg_key(str(key))
+        if norm_key in _WRITE_ARG_KEYS and val is True:
+            return True
+        if norm_key == _DRY_RUN_KEY and val is False:
+            return True
+    if bridge is not None:
+        inner = getattr(bridge, "is_write_tool", None)
+        if inner is not None:
+            try:
+                declared = inner(tool_name)
+            except Exception:
+                declared = None
+            if declared is True:
+                return True
+    if _is_write_tool(tool_name):
+        return True
+    normalized = str(tool_name or "").strip().lower()
+    if normalized in {"run_command", "apply_patch", "edit_file", "write_file"}:
+        return True
+    tokens = set(re.split(r"[_\-.]+", normalized))
+    return bool(tokens & _MUTATING_TOOL_TOKENS)
+
+
+def _canonical_tool_signature(tool_name: str, args: dict[str, Any]) -> tuple[str, str]:
+    """Return a canonical `(name, sorted_json)` signature for duplicate detection."""
+    try:
+        canonical_args = json.dumps(args, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    except TypeError:
+        canonical_args = json.dumps(repr(args))
+    return (str(tool_name or "").strip(), canonical_args)
 
 
 def _record_round_stats(
@@ -1546,7 +1621,17 @@ class ChatEngine:
                 yield self._build_done_event(state)
                 return
 
-            if answer_after_first_grounding and state.last_tool_round_grounded:
+            if state.force_answer_next_round:
+                use_tools = False
+                allow_tool_execution = False
+                round_system = _merge_system_prompt(
+                    base_system,
+                    "You repeated an identical tool call multiple times. Stop calling tools "
+                    "and write your final answer now using only the evidence already collected "
+                    "in tool results.",
+                )
+                state.force_answer_next_round = False
+            elif answer_after_first_grounding and state.last_tool_round_grounded:
                 use_tools = False
                 allow_tool_execution = False
                 round_system = _merge_system_prompt(base_system, answer_after_grounding_system)
@@ -1945,6 +2030,40 @@ class ChatEngine:
                 yield ErrorEvent(yield_error)
                 return
 
+            canon_sig: tuple[str, str] | None = None
+            is_mutating = _is_mutating_tool(tc["name"], args, bridge=bridge)
+            if is_mutating:
+                state.seen_readonly_tool_calls.clear()
+            elif not _tool_exempt_from_dup_guard(tc["name"]):
+                canon_sig = _canonical_tool_signature(tc["name"], args)
+                prev_count = state.seen_readonly_tool_calls.get(canon_sig, 0)
+                if prev_count >= 1:
+                    seen_count = prev_count + 1
+                    state.seen_readonly_tool_calls[canon_sig] = seen_count
+                    loop_msg = (
+                        f"LOOP DETECTED: identical call to '{tc['name']}' with the same arguments "
+                        "already executed in this turn and its result is in history. Do not repeat "
+                        "it; use the existing tool output, call a different tool if more evidence "
+                        "is needed, or provide your final answer now."
+                    )
+                    if seen_count >= 3:
+                        state.force_answer_next_round = True
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": loop_msg,
+                    })
+                    yield ToolResultEvent(tc["name"], loop_msg, server, tc_id)
+                    await self._emit_tool_invocation(
+                        tool=tc["name"],
+                        arguments=tc["arguments"],
+                        server=server,
+                        call_id=tc_id,
+                        duration_ms=0.0,
+                        status="duplicate_blocked",
+                    )
+                    continue
+
             result, tool_status, tool_exc, local_cancelled = await self._run_one_tool(
                 bridge, tc["name"], args,
             )
@@ -1988,6 +2107,8 @@ class ChatEngine:
                     pass
 
             yield ToolResultEvent(tc["name"], post_result, server, tc_id)
+            if canon_sig is not None and tool_status == "success":
+                state.seen_readonly_tool_calls[canon_sig] = 1
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
             if tool_status == "success" and _tool_result_is_substantive_evidence(tc["name"], post_result):
