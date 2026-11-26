@@ -111,6 +111,7 @@ async def connect_tool_bridge(
             bridges.append(asm_reference)
 
     z3ed_connected = False
+    z3ed_bridge: Z3edBridge | None = None
     if enable_z3ed:
         z3ed_bridge = Z3edBridge(project)
         z3ed_warnings = await z3ed_bridge.connect()
@@ -163,7 +164,12 @@ async def connect_tool_bridge(
     if len(bridges) == 1:
         return bridges[0], warnings
     if len(bridges) > 1:
-        composite = CompositeBridge(bridges)
+        composite = CompositeBridge()
+        for bridge in bridges:
+            composite.add_bridge(
+                bridge,
+                priority=10 if bridge is z3ed_bridge else 0,
+            )
         for collision in composite.collisions:
             warnings.append(f"tool collision: {collision.describe()}")
         return composite, warnings

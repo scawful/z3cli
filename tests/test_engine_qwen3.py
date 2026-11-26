@@ -1366,6 +1366,73 @@ class Qwen3ParsingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(isinstance(event, ErrorEvent) for event in events))
         self.assertFalse(any(isinstance(event, DoneEvent) for event in events))
 
+    async def test_live_tool_result_preserves_large_json_for_next_round(self) -> None:
+        import json as _json
+
+        large_json = _json.dumps(
+            {
+                "room_id": 152,
+                "sprites": [{"sprite_id": f"0x{i:02X}", "index": i} for i in range(40)],
+            },
+            indent=2,
+        )
+        self.assertGreater(len(large_json), 1200)
+        self.assertGreater(len(large_json.splitlines()), 20)
+
+        captured_requests: list[CompletionRequest] = []
+
+        class _CaptureProvider:
+            @property
+            def name(self) -> str:
+                return "local"
+
+            async def stream(
+                self,
+                request: CompletionRequest,
+            ) -> AsyncGenerator[CompletionChunk, None]:
+                captured_requests.append(request)
+                if len(captured_requests) == 1:
+                    yield CompletionChunk(
+                        tool_calls=[ToolCallDelta(id="c1", name="dungeon_list_sprites", arguments='{"room":"0x98"}')],
+                        stop_reason="tool_calls",
+                    )
+                    yield CompletionChunk(usage=UsageInfo(prompt_tokens=10, completion_tokens=4))
+                else:
+                    yield CompletionChunk(content=ContentDelta(text="Done"))
+                    yield CompletionChunk(usage=UsageInfo(prompt_tokens=20, completion_tokens=2))
+
+            async def check_connection(self) -> bool:
+                return True
+
+            async def close(self) -> None:
+                pass
+
+        class _LargeJsonBridge:
+            tool_count = 1
+            server_names = ["z3ed"]
+
+            def get_openai_tools(self) -> list[dict]:
+                return [{
+                    "type": "function",
+                    "function": {"name": "dungeon_list_sprites", "parameters": {"type": "object", "properties": {}}},
+                }]
+
+            def get_tool_server(self, tool_name: str) -> str:
+                return "z3ed"
+
+            async def call_tool(self, name: str, arguments: dict) -> str:
+                return large_json
+
+        engine = ChatEngine(provider=_CaptureProvider(), bridge=_LargeJsonBridge())
+        events = [event async for event in engine.chat("inspect room", "oracle", use_tools=True, max_tool_result=0)]
+
+        self.assertTrue(any(isinstance(event, DoneEvent) for event in events))
+        self.assertEqual(len(captured_requests), 2)
+        tool_msgs = [m for m in captured_requests[1].messages if m.get("role") == "tool"]
+        self.assertEqual(len(tool_msgs), 1)
+        self.assertEqual(tool_msgs[0]["content"], large_json)
+        self.assertNotIn("history summary", tool_msgs[0]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

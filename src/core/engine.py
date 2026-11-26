@@ -1793,12 +1793,8 @@ class ChatEngine:
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
 
-            # Truncate large results in history to save context window.
-            history_result = summarize_tool_result_for_history(
-                tc["name"],
-                post_result,
-                max_chars=max_tool_result,
-            )
+            # Truncate large results in live history only past max_tool_result.
+            history_result = _truncate_tool_result(post_result, max_tool_result)
             self.messages.append({
                 "role": "tool",
                 "tool_call_id": tc_id,

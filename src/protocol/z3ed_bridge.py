@@ -173,9 +173,10 @@ class Z3edBridge:
                 props = schema["function"].get("parameters", {}).get("properties", {})
                 for name in hex_ints:
                     if name in props:
+                        props[name]["type"] = "string"
                         props[name]["description"] = (
-                            "Integer (decimal, e.g. 40) or hex string (\"0x28\", \"$28\"); "
-                            "a bare string like \"28\" is read as hex."
+                            "Hex string (\"0x28\", \"$28\", or bare hex \"28\"); "
+                            "if given as a decimal integer (e.g. 40) it is converted to hex."
                         )
             schemas.append(schema)
         return schemas

@@ -115,6 +115,7 @@ class Z3edAddressingTests(unittest.IsolatedAsyncioTestCase):
                 await bridge.call_tool("dungeon_room_header", {"room": "28"})
                 await bridge.call_tool("dungeon_room_header", {"room": "$28"})
             lines = record.read_text().splitlines()
+        self.assertEqual(schema["function"]["parameters"]["properties"]["room"]["type"], "string")
         self.assertIn("decimal", schema["function"]["parameters"]["properties"]["room"]["description"])
         self.assertIn("--room=0x28", lines[0])
         self.assertIn("--room=28", lines[1])
