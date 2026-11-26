@@ -19,7 +19,20 @@ from pathlib import Path
 from typing import Any
 from urllib import error, request
 
+from core.afs_context import (
+    afs_search,
+    build_skills_index_prompt,
+    compose_warm_prefix,
+    discover_skills,
+    load_afs_briefing,
+    read_skill,
+)
+from core.config import load_project_context
+from core.provider import LocalProvider
+from core.session import list_sessions as list_core_sessions
+
 DEFAULT_STATUS_DIR = Path(os.environ.get("MESEN2_STATUS_DIR", "/tmp"))
+DEFAULT_ORACLE_WORKSPACE = Path.home() / "src" / "hobby" / "oracle-of-secrets"
 DEFAULT_REGISTRY = Path.home() / "models" / "registry.json"
 DEFAULT_TRAINING_SCRIPT = Path.home() / "src" / "training" / "scripts" / "live_training_status.py"
 DEFAULT_WINDOWS_CTL = Path.home() / "src" / "training" / "scripts" / "windows_zelda_ctl.py"
@@ -458,6 +471,129 @@ def training_promote(
     return {"ok": True, "promoted": name, "registry_path": str(registry_path), "models_count": len(models)}
 
 
+def list_workbench_sessions(
+    params: dict[str, Any] | None = None,
+    *,
+    session_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Return newest-first saved z3cli sessions for desktop manager rails."""
+    opts = params or {}
+    limit = max(1, min(int(opts.get("limit", 30) or 30), 100))
+    resolved_dir = Path(str(opts["session_dir"])).expanduser() if opts.get("session_dir") else session_dir
+    rows = list_core_sessions(resolved_dir)
+    items = [
+        {
+            "id": row.get("name", ""),
+            "path": row.get("path", ""),
+            "title": row.get("preview") or row.get("name", ""),
+            "model": row.get("active_model", ""),
+            "workspace": row.get("workspace", ""),
+            "message_count": int(row.get("messages", 0) or 0),
+            "updated_at": row.get("updated") or row.get("started") or "",
+            "started_at": row.get("started") or "",
+            "mode": row.get("mode", ""),
+            "subagents": int(row.get("subagents", 0) or 0),
+            "tool_calls": int(row.get("tool_calls", 0) or 0),
+        }
+        for row in rows[:limit]
+    ]
+    return {"sessions": items, "total": len(rows)}
+
+
+def workbench_skills(
+    params: dict[str, Any] | None = None,
+    *,
+    roots: tuple[Path, ...] | None = None,
+) -> dict[str, Any]:
+    """List installed skills or return one SKILL.md by exact registered name."""
+    opts = params or {}
+    workspace = Path(str(opts["workspace"])).expanduser() if opts.get("workspace") else DEFAULT_ORACLE_WORKSPACE
+    name = str(opts.get("name") or "").strip()
+    if name:
+        try:
+            return read_skill(name, roots=roots, workspace=workspace)
+        except (ValueError, KeyError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+    skills = discover_skills(roots=roots, workspace=workspace)
+    return {
+        "skills": [{"name": s.name, "description": s.description, "path": s.path} for s in skills],
+        "count": len(skills),
+    }
+
+
+def _build_workspace_prefix(
+    workspace: Path,
+    *,
+    skill_roots: tuple[Path, ...] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], int]:
+    """Collect static project/AFS/skills sections for warm KV inspection or backend priming."""
+    z3cli_md = load_project_context(workspace)
+    afs = load_afs_briefing(workspace)
+    skills = discover_skills(roots=skill_roots, workspace=workspace)
+    skills_index = build_skills_index_prompt(skills)
+    prefix = compose_warm_prefix(
+        base_system="You are `oracle`, a grounded Oracle of Secrets and Yaze engineering agent.",
+        z3cli_md=z3cli_md,
+        afs_briefing=str(afs.get("summary_markdown") or ""),
+        skills_index=skills_index,
+    )
+    return prefix, afs, len(skills)
+
+
+async def workbench_afs_context(
+    params: dict[str, Any] | None = None,
+    *,
+    skill_roots: tuple[Path, ...] | None = None,
+) -> dict[str, Any]:
+    """Return AFS project summary + KV prefix token breakdown, or run scoped `afs search`."""
+    opts = params or {}
+    workspace = Path(str(opts.get("workspace") or DEFAULT_ORACLE_WORKSPACE)).expanduser()
+    query = str(opts.get("query") or "").strip()
+    if query:
+        limit = int(opts.get("limit", 5) or 5)
+        return await asyncio.to_thread(afs_search, query, workspace, limit=limit)
+    prefix, afs, skill_count = await asyncio.to_thread(_build_workspace_prefix, workspace, skill_roots=skill_roots)
+    return {
+        "workspace": str(workspace),
+        "prefix_hash": prefix["prefix_hash"],
+        "total_tokens_est": prefix["total_tokens_est"],
+        "sections": prefix["sections"],
+        "afs_ok": bool(afs.get("ok")),
+        "afs_error": str(afs.get("error") or ""),
+        "afs_summary": str(afs.get("summary_markdown") or ""),
+        "skill_count": skill_count,
+    }
+
+
+async def workbench_context_warm(
+    params: dict[str, Any] | None = None,
+    *,
+    skill_roots: tuple[Path, ...] | None = None,
+    provider_factory: Any = None,
+) -> dict[str, Any]:
+    """Prime backend KV cache on the composed workspace prefix and return warmup telemetry."""
+    opts = params or {}
+    model_id = str(opts.get("model_id") or "").strip()
+    if not model_id:
+        raise WorkbenchError("model_id is required")
+    default_api = os.environ.get("Z3CLI_API_BASE", "http://127.0.0.1:1234/v1")
+    api_base = str(opts.get("api_base") or default_api).strip()
+    workspace = Path(str(opts.get("workspace") or DEFAULT_ORACLE_WORKSPACE)).expanduser()
+    prefix, _, _ = await asyncio.to_thread(_build_workspace_prefix, workspace, skill_roots=skill_roots)
+    provider = provider_factory(api_base) if provider_factory else LocalProvider(api_base=api_base)
+    try:
+        warm = await provider.warm_prefix(model_id=model_id, system=prefix["prefix"])
+    finally:
+        await provider.close()
+    return {
+        **warm,
+        "workspace": str(workspace),
+        "prefix_hash": prefix["prefix_hash"],
+        "total_tokens_est": prefix["total_tokens_est"],
+        "sections": prefix["sections"],
+    }
+
+
 async def dispatch(method: str, params: dict[str, Any] | None) -> Any:
     """Handle one ``workbench/<name>`` request; raises WorkbenchError on bad input."""
     params = params if isinstance(params, dict) else {}
@@ -477,4 +613,12 @@ async def dispatch(method: str, params: dict[str, Any] | None) -> Any:
         return await training_eval(params)
     if name == "training_promote":
         return training_promote(params)
+    if name == "sessions":
+        return list_workbench_sessions(params)
+    if name == "skills":
+        return workbench_skills(params)
+    if name == "afs_context":
+        return await workbench_afs_context(params)
+    if name == "context_warm":
+        return await workbench_context_warm(params)
     raise WorkbenchError(f"Unknown method: {method}")

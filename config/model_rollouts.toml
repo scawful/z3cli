@@ -1,35 +1,47 @@
 [settings]
 enforce = false
 
+[aliases.oracle-orchestrator]
+note = "Multi-expert Oracle planner & router delegating to oracle-mythic, oracle-vision, oracle, and research"
+
+[aliases.oracle-mythic]
+note = "Somaria-27B (Qwen3.8-27B Dataset v2.2 SFT+DPO) flagship workstation lane"
+
 [aliases.oracle]
-note = "Installed 14B Oracle v8 · q4km"
-
-[aliases.oracle-qwen35-9b]
-note = "9B Oracle Qwen3.5 lane · hidden until the GGUF is installed"
-
-[aliases.oracle-9b-router]
-note = "9B Oracle v5 Q4_K_M lane with qwen3-oracle-14b-v8 teacher-router guard"
-
-[aliases.oracle-fast]
-note = "8B fast Oracle · hidden until the corrective GGUF is restored"
+note = "Installed 14B Oracle v8 · q4km fallback mainline until Somaria-27B promotes"
 
 [aliases.oracle-pro]
-note = "14B Oracle-Pro v8 · q4km advanced/manual alias for the installed Oracle v8 GGUF"
+note = "14B Oracle-Pro v8 · q4km advanced fallback alias for the installed Oracle v8 GGUF"
+
+[aliases.oracle-qwen35-9b]
+note = "9B Oracle Qwen3.5 lane (Dataset v2.2 rebuild target) · hidden until installed"
+
+[aliases.oracle-vision]
+note = "Gemma-4-26B-A4B / Gemma-4-E4B multimodal visual QA and Mesen2-OOS playtest critic"
+
+[aliases.oracle-9b-router]
+note = "Retired April 9B v5 Q4_K_M lane with 14B teacher-router guard · hidden"
+
+[aliases.oracle-fast]
+note = "Retired April 8B corrective Oracle · hidden"
 
 [aliases.oracle-coder-pro]
-note = "Qwen3-Coder 30B-A3B · FP8 vLLM sidecar"
+note = "Qwen3-Coder 30B-A3B · FP8 vLLM dormant sidecar"
 
 [aliases.oracle-reasoner-27b]
-note = "Qwen3.6 27B · FP8 vLLM reasoner sidecar"
+note = "Qwen3.6 27B · FP8 vLLM dormant reasoner sidecar"
 
 [aliases.qwen3-oracle-8b]
-note = "8B corrective Oracle · q8_0"
+note = "Retired April 8B corrective Oracle q8_0 · hidden"
+
+[aliases.din]
+note = "Retired Qwen2.5 Din optimizer v4 · hidden"
 
 [aliases.nayru]
-note = "Installed Nayru v9 explainer · q8_0"
+note = "Retired Qwen2.5 Nayru v9 explainer · hidden"
 
 [aliases.navi]
-note = "Installed Navi autocomplete/debug helper backed by Farore v5 · q8_0"
+note = "Retired Qwen2.5 Farore v5 FIM/debug helper · hidden"
 
 [aliases.navi-q4km]
-note = "9B Qwen3.5 Navi autocomplete/debug helper · q4km"
+note = "Retired Qwen3.5 Farore 9B FIM/debug helper · hidden"

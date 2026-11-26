@@ -13,11 +13,40 @@ import base64
 import contextlib
 import json
 import os
+import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import AsyncGenerator, Protocol
 from urllib.parse import urlparse
 
 import httpx
+
+_IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def encode_image_content_part(path: Path, *, max_bytes: int = 4 * 1024 * 1024) -> dict:
+    """Encode a local image file as an OpenAI-compatible `image_url` content block."""
+    resolved = Path(path).expanduser()
+    if not resolved.is_file():
+        raise ValueError(f"Image file not found: {resolved}")
+    ext = resolved.suffix.lower()
+    mime = _IMAGE_MIME_TYPES.get(ext)
+    if not mime:
+        raise ValueError(f"Unsupported image extension {ext!r}; expected {sorted(_IMAGE_MIME_TYPES)}")
+    raw = resolved.read_bytes()
+    if len(raw) > max_bytes:
+        raise ValueError(f"Image exceeds max_bytes limit ({len(raw)} > {max_bytes}): {resolved.name}")
+    encoded = base64.b64encode(raw).decode("ascii")
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime};base64,{encoded}"},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +192,9 @@ class LocalProvider:
         if request.disable_reasoning_prefill:
             # LM Studio renders Qwen3.5/3.8 templates with thinking on unless told otherwise.
             payload["reasoning_effort"] = "none"
+        if request.prompt_cache:
+            # Used by llama.cpp server for KV prefix reuse; ignored by backends without it.
+            payload["cache_prompt"] = True
         if request.tools:
             payload["tools"] = request.tools
             payload["tool_choice"] = request.tool_choice
@@ -189,14 +221,21 @@ class LocalProvider:
                 except json.JSONDecodeError:
                     continue
 
-                # Parse usage
+                # Parse usage (OpenAI prompt_tokens_details.cached_tokens or llama.cpp timings.cache_n)
                 usage_info = None
                 raw_usage = chunk.get("usage")
+                raw_timings = chunk.get("timings")
+                timings_cache = int(raw_timings.get("cache_n", 0) or 0) if isinstance(raw_timings, dict) else 0
                 if isinstance(raw_usage, dict):
+                    details = raw_usage.get("prompt_tokens_details")
+                    cached = int(details.get("cached_tokens", 0) or 0) if isinstance(details, dict) else 0
                     usage_info = UsageInfo(
                         prompt_tokens=raw_usage.get("prompt_tokens", 0),
                         completion_tokens=raw_usage.get("completion_tokens", 0),
+                        cache_read_tokens=cached or timings_cache,
                     )
+                elif timings_cache:
+                    usage_info = UsageInfo(cache_read_tokens=timings_cache)
 
                 choices = chunk.get("choices", [])
                 if not choices:
@@ -257,6 +296,62 @@ class LocalProvider:
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    async def warm_prefix(
+        self,
+        *,
+        model_id: str,
+        system: str,
+        tools: list[dict] | None = None,
+        timeout: float = 30.0,
+    ) -> dict:
+        """Warm the backend KV cache on a frozen system prefix without raising on offline endpoints."""
+        t0 = time.monotonic()
+        payload: dict = {
+            "model": model_id,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": "ping"},
+            ],
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "stream": False,
+            "cache_prompt": True,
+        }
+        if tools:
+            payload["tools"] = tools
+        try:
+            resp = await self._client.post("/chat/completions", json=payload, timeout=timeout)
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            if resp.status_code != 200:
+                return {
+                    "ok": False,
+                    "model_id": model_id,
+                    "error": f"API {resp.status_code}: {resp.text[:240]}",
+                    "elapsed_ms": elapsed_ms,
+                }
+            data = resp.json() if resp.content else {}
+            raw_usage = data.get("usage") if isinstance(data, dict) else {}
+            raw_timings = data.get("timings") if isinstance(data, dict) else {}
+            details = raw_usage.get("prompt_tokens_details") if isinstance(raw_usage, dict) else None
+            cached_tokens = int(details.get("cached_tokens", 0) or 0) if isinstance(details, dict) else 0
+            timings_cache = int(raw_timings.get("cache_n", 0) or 0) if isinstance(raw_timings, dict) else 0
+            prompt_tokens = int(raw_usage.get("prompt_tokens", 0) or 0) if isinstance(raw_usage, dict) else 0
+            return {
+                "ok": True,
+                "model_id": model_id,
+                "prompt_tokens": prompt_tokens,
+                "cache_read_tokens": cached_tokens or timings_cache,
+                "elapsed_ms": elapsed_ms,
+            }
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            return {
+                "ok": False,
+                "model_id": model_id,
+                "error": str(exc) or exc.__class__.__name__,
+                "elapsed_ms": elapsed_ms,
+            }
 
     async def complete(
         self,

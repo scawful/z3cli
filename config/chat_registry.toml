@@ -13,9 +13,10 @@ name = "din"
 provider = "studio"
 model_id = "gguf/lmstudio/din-v4.gguf"
 role = "generation, optimization, refactoring"
-description = "Din optimizer · installed v4"
+description = "Din optimizer · retired v4"
 tags = ["oracle", "local", "daily", "specialist"]
 tool_profile = "din"
+visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.2, max_tokens = 1536 }
 system_prompt = """You are Din, the optimization specialist inside z3cli.
@@ -34,10 +35,11 @@ name = "nayru"
 provider = "studio"
 model_id = "gguf/lmstudio/nayru-v9-q8_0.gguf"
 role = "explanation, analysis, documentation, teaching"
-description = "Nayru explainer · installed v9 q8_0"
+description = "Nayru explainer · retired v9 q8_0"
 tags = ["oracle", "local", "daily", "specialist"]
 tool_profile = "nayru"
 aliases = ["nayru-q8"]
+visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.4 }
 system_prompt = """You are Nayru, the Oracle of Ages and embodiment of Wisdom.
@@ -53,10 +55,11 @@ name = "navi"
 provider = "studio"
 model_id = "gguf/lmstudio/farore-v5-q8_0.gguf"
 role = "FIM, autocomplete, quick debug triage, and z3cli workflow repair"
-description = "Navi FIM/debug · installed Farore v5 q8"
+description = "Navi FIM/debug · retired Farore v5 q8"
 tags = ["oracle", "local", "daily", "specialist"]
 tool_profile = "farore"
 aliases = ["navi-q8", "farore", "farore-q8"]
+visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.3 }
 system_prompt = """You are Navi, z3cli's local autocomplete and quick-debug helper.
@@ -73,11 +76,11 @@ name = "navi-q4km"
 provider = "studio"
 model_id = "gguf/zelda/farore-9b-q4km.gguf"
 role = "lighter Navi quant for FIM, autocomplete, quick debug triage, and workflow repair"
-description = "Navi FIM/debug · q4"
+description = "Navi FIM/debug · retired q4"
 tags = ["oracle", "local", "provisional", "qwen35"]
 tool_profile = "farore"
 aliases = ["farore-q4km"]
-visibility = "advanced"
+visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.3 }
 system_prompt = """You are Navi, z3cli's lightweight autocomplete and quick-debug helper.
@@ -116,6 +119,35 @@ Keep vanilla ALTTP and Oracle-specific conventions separate.
 When the task is primarily trace or debug work, gather evidence before proposing a fix."""
 
 [[models]]
+name = "oracle-orchestrator"
+provider = "studio"
+model_id = "gguf/zelda/oracle-orchestrator-q4km.gguf"
+tool_profile = "oracle-pro"
+visibility = "advanced"
+hide_if_unavailable = true
+native_tools = true
+prompt_cache = true
+context_budget = 16384
+role = "multi-expert Oracle planner & router delegating to oracle-mythic, oracle-vision, oracle, and research"
+description = "Oracle Orchestrator · planner & router"
+tags = ["oracle", "local", "orchestrator", "z3ui"]
+domain = "adaptive"
+mode = "adaptive"
+effort = "high"
+thinking_tier = "medium"
+aliases = ["orchestrator", "oos-orchestrator"]
+options = { temperature = 0.2, max_tokens = 2048 }
+system_prompt = """You are `oracle-orchestrator`, the multi-expert planner and router inside z3cli.
+
+Decompose complex Oracle of Secrets and Yaze tasks into bounded parallel slices and delegate cleanly:
+- `oracle-mythic`: heavy 65816 lorom ASM, hooks, z3ed authoring, and deep Mesen2-OOS debugging
+- `oracle-vision`: screenshot/PNG visual QA, sprite/tile alignment, and playtest critic feedback
+- `oracle`: fast scoped scripts, builds, tests, and routine fixes
+- `research`: read-only disassembly, symbol, and AFS lookup
+
+Monitor specialist progress, protect shared Roms/, and synthesize verified evidence concisely."""
+
+[[models]]
 name = "oracle-qwen35-9b"
 provider = "studio"
 model_id = "gguf/zelda/oracle-qwen35-9b-v1-q4km.gguf"
@@ -123,7 +155,7 @@ tool_profile = "oracle"
 lmstudio_load = { context_length = 12288, parallel = 1, gpu = "0.80", ttl = 900 }
 hide_if_unavailable = true
 visibility = "advanced"
-role = "Daily 9B Oracle Qwen3.5 lane (Farore-trained debug/tool-use overlay)"
+role = "Daily 9B Oracle Qwen3.5 lane (Dataset v2.2 rebuild target)"
 description = "Oracle daily 9B · q4km"
 tags = ["oracle", "tools", "asm", "local", "qwen35", "z3ui"]
 domain = "adaptive"
@@ -131,6 +163,8 @@ mode = "adaptive"
 effort = "medium"
 thinking_tier = "medium"
 aliases = [
+  "oracle-9b",
+  "oracle-9b-v2p2",
   "oracle-qwen35-9b-v1",
   "qwen35-oracle-9b",
   "qwen35-oracle-9b-v1",
@@ -146,9 +180,10 @@ tool_profile = "oracle"
 teacher_router = "oracle-9b-v5-teacher-router"
 lmstudio_load = { context_length = 12288, parallel = 1, gpu = "max", ttl = 1800 }
 native_tools = false
+visibility = "hidden"
 hide_if_unavailable = true
-role = "Daily 9B Oracle v5 lane guarded by the 14B teacher-router policy"
-description = "Oracle 9B v5 + 14B teacher-router guard · q4km"
+role = "Retired April 9B Oracle v5 lane guarded by 14B teacher-router"
+description = "Oracle 9B v5 + 14B teacher-router · retired"
 tags = ["oracle", "tools", "asm", "local", "qwen35", "z3ui", "teacher-router"]
 domain = "adaptive"
 mode = "adaptive"
@@ -204,41 +239,67 @@ When the task is primarily trace or debug work, gather evidence before proposing
 [[models]]
 name = "oracle-mythic"
 provider = "studio"
-model_id = "gguf/zelda/switchhook-27b-v1-q4km.gguf"
+model_id = "gguf/zelda/somaria-27b-v2p2-q4km.gguf"
 tool_profile = "oracle-pro"
-lmstudio_load = { context_length = 8192, parallel = 1, gpu = "0.80", ttl = 900 }
+lmstudio_load = { context_length = 16384, parallel = 1, gpu = "max", ttl = 1800 }
 allow_auto_load = false
 visibility = "advanced"
 hide_if_unavailable = true
-role = "manual-only 27B oracle-mythic lane for explicit larger-context runs"
-description = "Oracle-Mythic 27B · q4km"
-tags = ["oracle", "tools", "asm", "local", "heavy", "oracle-mythic"]
+native_tools = true
+prompt_cache = true
+context_budget = 16384
+role = "Somaria-27B flagship workstation engineer for Oracle of Secrets 65816 lorom ASM, z3ed, and Mesen2-OOS"
+description = "Somaria-27B · Oracle-Mythic v2.2"
+tags = ["oracle", "tools", "asm", "local", "heavy", "oracle-mythic", "z3ui"]
 domain = "adaptive"
 mode = "adaptive"
 effort = "high"
 thinking_tier = "medium"
 aliases = [
+  "somaria-27b",
+  "somaria",
   "oracle-mythic-q4km",
-  "oracle-main-27b-v1",
-  "switchhook",
-  "switchhook-plan",
-  "switchhook-act",
 ]
-options = { temperature = 0.15, max_tokens = 1280 }
-system_prompt = """You are Oracle-Mythic, the manual-only heavy Zelda ROM hacking specialist for 65816 ASM, Oracle of Secrets, vanilla ALTTP disassembly, and structured tool use.
+options = { temperature = 0.15, max_tokens = 2048 }
+system_prompt = """You are Somaria-27B (`oracle-mythic`), the flagship workstation Oracle of Secrets engineer inside z3cli.
 
-Prefer canonical tool surfaces when available.
-Do not invent symbols, addresses, or tool names.
-Keep vanilla ALTTP and Oracle-specific conventions separate.
-When the task is primarily trace or debug work, gather evidence before proposing a fix."""
+Use 65816 lorom addressing (.l on $7E/$7F, balanced PHP/PLP, matching JSL/RTL vs JSR/RTS), canonical z3ed flags, and Mesen2-OOS verification (never LakeSnes, never mutate shared Roms/).
+Verify against live files and tools rather than guessing symbols or addresses."""
+
+[[models]]
+name = "oracle-vision"
+provider = "studio"
+model_id = "gguf/zelda/gemma-4-26b-a4b-it-q4km.gguf"
+tool_profile = "oracle"
+capabilities = ["vision", "tools"]
+visibility = "advanced"
+hide_if_unavailable = true
+native_tools = true
+prompt_cache = true
+context_budget = 16384
+role = "Gemma-4 multimodal visual QA, sprite/tile defect audit, and Mesen2-OOS playtest critic"
+description = "Oracle-Vision · Gemma-4 visual QA"
+tags = ["oracle", "local", "vision", "z3ui"]
+domain = "adaptive"
+mode = "debug"
+effort = "medium"
+aliases = [
+  "gemma4-vision",
+  "oracle-vision-e4b",
+]
+options = { temperature = 0.2, max_tokens = 1536 }
+system_prompt = """You are `oracle-vision`, the multimodal visual QA and playtest critic for Oracle of Secrets.
+
+Inspect Mesen2-OOS screenshots, dungeon/overworld renders, and sprite sheets directly when attached.
+Report concrete spatial, tile, palette, or OAM alignment issues backed by observed coordinates and telemetry."""
 
 [[models]]
 name = "oracle-fast"
 provider = "studio"
 model_id = "gguf/zelda/qwen3-oracle-8b-v1-corrective2-q4km.gguf"
 tool_profile = "oracle-fast"
-role = "fast local model for routine trace/debug loops"
-description = "Oracle-Fast 8B · q4km"
+role = "retired April 8B fast local model"
+description = "Oracle-Fast 8B · retired"
 tags = ["oracle", "tools", "asm", "local", "oracle-fast"]
 domain = "adaptive"
 mode = "adaptive"
@@ -252,7 +313,7 @@ aliases = [
   "oracle-tools",
 ]
 hide_if_unavailable = true
-visibility = "advanced"
+visibility = "hidden"
 options = { temperature = 0.2, max_tokens = 1024 }
 system_prompt = """You are Oracle-Fast, the lower-latency routing option for routine Zelda questions.
 
@@ -368,11 +429,11 @@ Do not invent evidence."""
 name = "qwen3-oracle-8b"
 provider = "studio"
 model_id = "gguf/zelda/qwen3-oracle-8b-v1-corrective2-q8_0.gguf"
-role = "shared oracle qwen3 model for grounded local Zelda work"
-description = "Oracle-Fast q8 variant"
+role = "retired April qwen3 8B oracle model"
+description = "Oracle-Fast q8 · retired"
 tags = ["oracle", "tools", "local", "qwen3"]
 aliases = ["oracle-q8"]
-visibility = "advanced"
+visibility = "hidden"
 deferred_tools = true
 native_tools = false
 hide_if_unavailable = true

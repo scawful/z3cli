@@ -94,11 +94,14 @@ Z3UI_MODEL_TAGS = {
     "z3ui",
 }
 Z3UI_MODEL_ORDER = (
-    "oracle-fast",
-    "oracle-9b-router",
-    "oracle-qwen35-9b",
+    "oracle-orchestrator",
+    "oracle-mythic",
     "oracle",
     "oracle-pro",
+    "oracle-qwen35-9b",
+    "oracle-vision",
+    "oracle-fast",
+    "oracle-9b-router",
     "din",
     "nayru",
     "navi",

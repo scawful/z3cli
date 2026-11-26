@@ -1,13 +1,38 @@
 from core.config import load_registry
-from app.runtime import resolve_targets_with_reason
+from app.runtime import resolve_model_name, resolve_targets_with_reason
 
 
-def test_default_registry_points_visible_specialists_at_installed_lmstudio_paths() -> None:
+def test_oracle_mythic_targets_somaria_27b_and_resolves_alias() -> None:
     models, _routers = load_registry()
 
-    assert models["din"].model_id == "gguf/lmstudio/din-v4.gguf"
-    assert models["nayru"].model_id == "gguf/lmstudio/nayru-v9-q8_0.gguf"
-    assert models["navi"].model_id == "gguf/lmstudio/farore-v5-q8_0.gguf"
+    assert models["oracle-mythic"].model_id == "gguf/zelda/somaria-27b-v2p2-q4km.gguf"
+    assert models["oracle-mythic"].visibility == "advanced"
+    assert models["oracle-mythic"].hide_if_unavailable
+    resolved, alias_hit = resolve_model_name("somaria-27b", models)
+    assert resolved == "oracle-mythic"
+    assert alias_hit == "somaria-27b"
+
+
+def test_oracle_orchestrator_and_vision_lanes_configured_and_gated() -> None:
+    models, _routers = load_registry()
+
+    orch = models["oracle-orchestrator"]
+    assert orch.visibility == "advanced"
+    assert orch.hide_if_unavailable
+    assert "orchestrator" in orch.tags
+
+    vis = models["oracle-vision"]
+    assert "vision" in vis.capabilities
+    assert vis.visibility == "advanced"
+    assert vis.hide_if_unavailable
+
+
+def test_legacy_silos_are_hidden_while_remaining_resumable() -> None:
+    models, _routers = load_registry()
+
+    for name in ("din", "nayru", "navi", "oracle-9b-router", "oracle-fast", "qwen3-oracle-8b"):
+        assert models[name].visibility == "hidden"
+        assert models[name].hide_if_unavailable
 
 
 def test_default_registry_uses_installed_oracle_v8_for_canonical_oracle() -> None:
@@ -19,13 +44,14 @@ def test_default_registry_uses_installed_oracle_v8_for_canonical_oracle() -> Non
     assert models["oracle-pro"].visibility == "advanced"
 
 
-def test_uninstalled_oracle_lanes_are_advanced_until_artifacts_exist() -> None:
+def test_uninstalled_oracle_9b_stays_advanced_until_artifact_exists() -> None:
     models, _routers = load_registry()
 
-    assert models["oracle-fast"].visibility == "advanced"
     assert models["oracle-qwen35-9b"].visibility == "advanced"
-    assert models["oracle-fast"].hide_if_unavailable
     assert models["oracle-qwen35-9b"].hide_if_unavailable
+    resolved, alias_hit = resolve_model_name("oracle-9b", models)
+    assert resolved == "oracle-qwen35-9b"
+    assert alias_hit == "oracle-9b"
 
 
 def test_oracle_routing_ignores_advanced_lanes_by_default() -> None:
