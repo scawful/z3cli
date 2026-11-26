@@ -25,6 +25,7 @@ from app.runtime import (
 )
 from core.config import (
     LlamaCppNodeConfig,
+    ModelConfig,
     StudioNodeConfig,
     UI_HIDDEN_ZELDA_MODEL_TAGS,
     direct_model_selection_error,
@@ -1349,3 +1350,14 @@ async def ensure_shell(state: Any) -> PersistentShellSession:
         state.shell = PersistentShellSession(state.workspace)
     await state.shell.ensure_started()
     return state.shell
+
+
+def resolve_max_tool_result(target: ModelConfig) -> int:
+    """Cap single tool payloads for local or bounded-context models."""
+    if (
+        (target.tool_profile and target.tool_profile != "*")
+        or target.provider in ("studio", "llamacpp", "ollama")
+        or (target.context_budget and target.context_budget <= 32768)
+    ):
+        return 12000
+    return 0

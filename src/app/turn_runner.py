@@ -65,6 +65,7 @@ from app.shared_runtime import (
     maybe_reset_engine_for_topic_shift,
     persist_state as _persist_state,
     resolve_focus_context as _resolve_focus_context,
+    resolve_max_tool_result,
     resolve_request_model_name,
     use_lean_llamacpp_prompt,
 )
@@ -598,7 +599,7 @@ async def handle_chat(
         engine.bridge = effective_bridge
         tools_available = bool(effective_bridge and state.tools_enabled and target.tools_enabled)
         use_native_tools = bool(tools_available and target.native_tools)
-        max_tool_result = 12000 if target.tool_profile and target.tool_profile != "*" else 0
+        max_tool_result = resolve_max_tool_result(target)
         answer_after_grounding_system = (
             build_oracle_answer_after_grounding_prompt(message)
             if target.name in ORACLE_FAMILY_MODELS

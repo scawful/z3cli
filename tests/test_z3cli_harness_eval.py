@@ -30,6 +30,35 @@ class Z3cliHarnessEvalTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 harness_eval.load_eval_pack(bad)
 
+    def test_resolve_max_tool_result_caps_local_and_bounded_models(self) -> None:
+        from app.shared_runtime import resolve_max_tool_result
+        from core.config import ModelConfig
+
+        self.assertEqual(
+            resolve_max_tool_result(
+                ModelConfig(name="s", model_id="m", provider="studio", tool_profile="*", context_budget=0)
+            ),
+            12000,
+        )
+        self.assertEqual(
+            resolve_max_tool_result(
+                ModelConfig(name="b", model_id="m", provider="openai", tool_profile="*", context_budget=24576)
+            ),
+            12000,
+        )
+        self.assertEqual(
+            resolve_max_tool_result(
+                ModelConfig(name="p", model_id="m", provider="anthropic", tool_profile="oracle-pro", context_budget=0)
+            ),
+            12000,
+        )
+        self.assertEqual(
+            resolve_max_tool_result(
+                ModelConfig(name="c", model_id="m", provider="anthropic", tool_profile="*", context_budget=0)
+            ),
+            0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
