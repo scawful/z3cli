@@ -61,7 +61,33 @@ class LocalProviderCompleteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream_sends_reasoning_effort_none_when_reasoning_off(self) -> None:
         self.assertEqual((await self._stream_body(True)).get("reasoning_effort"), "none")
+        self.assertEqual((await self._stream_body(True)).get("chat_template_kwargs"), {"enable_thinking": False})
         self.assertNotIn("reasoning_effort", await self._stream_body(False))
+
+    async def test_stream_thinking_enabled_false_suppresses_thinking_without_prefill(self) -> None:
+        captured: dict = {}
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            captured.update(json.loads(request.content.decode()))
+            return httpx.Response(200, text="data: [DONE]\n\n")
+
+        provider = LocalProvider("http://127.0.0.1:1234/v1")
+        _attach_mock(provider, _mock_transport(respond))
+        request = CompletionRequest(
+            model_id="somaria-gate",
+            messages=[{"role": "user", "content": "hi"}],
+            disable_reasoning_prefill=False,
+            thinking_enabled=False,
+        )
+        try:
+            async for _chunk in provider.stream(request):
+                pass
+        finally:
+            await provider.close()
+
+        self.assertEqual(captured.get("reasoning_effort"), "none")
+        self.assertEqual(captured.get("chat_template_kwargs"), {"enable_thinking": False})
+        self.assertEqual(captured["messages"][-1], {"role": "user", "content": "hi"})
 
     async def test_complete_posts_to_completions_endpoint(self) -> None:
         captured: dict[str, object] = {}

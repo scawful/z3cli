@@ -59,6 +59,56 @@ class Z3cliHarnessEvalTests(unittest.IsolatedAsyncioTestCase):
             0,
         )
 
+    def test_resolve_keep_tool_round_reasoning_defaults_and_override(self) -> None:
+        from app.shared_runtime import resolve_keep_tool_round_reasoning
+        from core.config import ModelConfig
+
+        self.assertFalse(
+            resolve_keep_tool_round_reasoning(
+                ModelConfig(name="local", model_id="m", provider="studio", context_budget=0)
+            )
+        )
+        self.assertFalse(
+            resolve_keep_tool_round_reasoning(
+                ModelConfig(name="bounded", model_id="m", provider="openai", context_budget=32768)
+            )
+        )
+        self.assertTrue(
+            resolve_keep_tool_round_reasoning(
+                ModelConfig(name="cloud", model_id="m", provider="anthropic", context_budget=0)
+            )
+        )
+        self.assertTrue(
+            resolve_keep_tool_round_reasoning(
+                ModelConfig(
+                    name="override",
+                    model_id="m",
+                    provider="studio",
+                    context_budget=32768,
+                    keep_tool_round_reasoning=True,
+                )
+            )
+        )
+
+    def test_done_params_includes_rounds_and_recovery_only_when_set(self) -> None:
+        from app.ipc_schema import done_params
+
+        clean = done_params(prompt_tokens=10, completion_tokens=5, total_tokens=15, end_status="success")
+        self.assertNotIn("rounds", clean)
+        self.assertNotIn("recovered_from_length", clean)
+
+        recovered = done_params(
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+            end_status="success",
+            stop_reason="recovered_length",
+            rounds=[{"round": 1, "prompt_tokens": 10, "output_tokens": 5}],
+            recovered_from_length=True,
+        )
+        self.assertEqual(recovered["rounds"], [{"round": 1, "prompt_tokens": 10, "output_tokens": 5}])
+        self.assertTrue(recovered["recovered_from_length"])
+
 
 if __name__ == "__main__":
     unittest.main()

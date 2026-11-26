@@ -193,6 +193,8 @@ export interface DoneParams {
   request_id?: string;
   end_status?: string;
   stop_reason?: string;
+  rounds?: Record<string, unknown>[];
+  recovered_from_length?: boolean;
 }
 
 export interface ReadyModelInfo {

@@ -12,7 +12,7 @@ import contextlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 import httpx
 
@@ -65,8 +65,9 @@ class DoneEvent:
 
     ``stop_reason`` is ``complete`` only for a clean turn. Other values:
     ``cancelled``, ``denied`` (a tool call was refused), ``length``
-    (provider truncated the answer), ``empty`` (no visible answer), and
-    ``max_rounds``.
+    (provider truncated the answer), ``recovered_length`` (tools-off
+    wrap-up answered after a grounded ``length`` cutoff), ``empty`` (no
+    visible answer), and ``max_rounds``.
     """
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -75,6 +76,8 @@ class DoneEvent:
     cache_read_tokens: int = 0
     stop_reason: str = "complete"
     denied_tool_calls: int = 0
+    rounds: list[dict[str, Any]] = field(default_factory=list)
+    recovered_from_length: bool = False
 
     @property
     def ok(self) -> bool:
@@ -113,11 +116,15 @@ class _ChatState:
     cancelled: bool = False
     done: bool = False
     last_tool_round_grounded: bool = False
+    grounded_tool_results: int = 0
     answer_round_retried: bool = False
+    length_recovery_attempted: bool = False
+    recovered_from_length: bool = False
     stop_reason: str = ""
     halt: bool = False
     denied_tool_calls: int = 0
     denied_signatures: set[tuple[str, str]] = field(default_factory=set)
+    round_stats: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -128,6 +135,10 @@ class _RoundOutput:
     thinking_content: str = ""
     tool_calls: list[dict] = field(default_factory=list)
     finish_reason: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1007,6 +1018,79 @@ def _tool_result_is_grounding_success(tool_name: str, result: str) -> bool:
     return True
 
 
+_LENGTH_RECOVERY_PROMPT = (
+    "You reached the output length limit before writing a visible answer. "
+    "Using only the tool results already collected above, write the final answer now "
+    "in plain text. Do not call tools and do not output <think> blocks."
+)
+
+
+def _tool_result_is_substantive_evidence(tool_name: str, result: str) -> bool:
+    """Return True when a tool call returned non-error evidence worth summarizing."""
+    normalized = str(tool_name or "").strip().lower()
+    if not normalized or normalized == "tool_search":
+        return False
+    text = str(result or "").strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if lowered.startswith((
+        "error:",
+        "error ",
+        "[tool call denied",
+        "[tool execution error]",
+        "[tool execution timed out",
+    )):
+        return False
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get("ok") is False:
+        return False
+    return True
+
+
+def _record_round_stats(
+    *,
+    state: _ChatState,
+    output: _RoundOutput,
+    kind: str,
+    tool_names: list[str],
+    visible_text: str,
+    max_tokens: int,
+    context_budget: int,
+    max_tool_result: int,
+    max_rounds: int,
+    tools_enabled: bool,
+    thinking_enabled: bool,
+    keep_tool_round_reasoning: bool,
+) -> None:
+    """Record per-round token usage and effective limits on ``state.round_stats``."""
+    cleaned_visible = _strip_think_for_tool_parsing(_strip_think_blocks(visible_text)).strip()
+    state.round_stats.append({
+        "round": len(state.round_stats) + 1,
+        "kind": kind,
+        "prompt_tokens": output.prompt_tokens,
+        "output_tokens": output.completion_tokens,
+        "cache_read_tokens": output.cache_read_tokens,
+        "cache_creation_tokens": output.cache_creation_tokens,
+        "finish_reason": output.finish_reason,
+        "tool_calls": tool_names,
+        "thinking_chars": len(output.thinking_content),
+        "visible_chars": len(cleaned_visible),
+        "effective_limits": {
+            "max_tokens": max_tokens,
+            "context_budget": context_budget,
+            "max_tool_result": max_tool_result,
+            "max_rounds": max_rounds,
+            "tools_enabled": tools_enabled,
+            "thinking_enabled": thinking_enabled,
+            "keep_tool_round_reasoning": keep_tool_round_reasoning,
+        },
+    })
+
+
 def _merge_system_prompt(base: str, extra: str) -> str:
     base_text = str(base or "").strip()
     extra_text = str(extra or "").strip()
@@ -1222,6 +1306,8 @@ class ChatEngine:
         prompt_cache: bool = True,
         disable_reasoning_prefill: bool = False,
         keep_reasoning: bool = True,
+        keep_tool_round_reasoning: bool = True,
+        context_budget: int = 0,
         answer_after_first_grounding: bool = False,
         answer_after_grounding_system: str = "",
         allow_manual_tool_calls: bool | None = None,
@@ -1262,6 +1348,14 @@ class ChatEngine:
             yield evt
 
         self.messages.append({"role": "user", "content": message})
+        if not keep_tool_round_reasoning:
+            for idx, msg in enumerate(self.messages):
+                if msg.get("role") == "assistant" and msg.get("tool_calls") and "reasoning_content" in msg:
+                    self.messages[idx] = {k: v for k, v in msg.items() if k != "reasoning_content"}
+
+        effective_context_budget = context_budget or (
+            getattr(self._compactor, "context_budget", 0) if self._compactor is not None else 0
+        )
 
         state = _ChatState()
         # Native thinking happens on the provider side for Anthropic;
@@ -1314,7 +1408,88 @@ class ChatEngine:
                 if xml_calls:
                     tool_calls = xml_calls
 
+            _record_round_stats(
+                state=state,
+                output=output,
+                kind="tool" if tool_calls else "answer",
+                tool_names=[str(tc.get("name") or "") for tc in tool_calls],
+                visible_text=history_content,
+                max_tokens=max_tokens,
+                context_budget=effective_context_budget,
+                max_tool_result=max_tool_result,
+                max_rounds=max_rounds,
+                tools_enabled=bool(use_tools),
+                thinking_enabled=bool(thinking and not disable_reasoning_prefill),
+                keep_tool_round_reasoning=bool(keep_reasoning and keep_tool_round_reasoning),
+            )
+
             if not tool_calls:
+                visible_answer = _strip_think_for_tool_parsing(_strip_think_blocks(history_content)).strip()
+                should_recover_from_length = (
+                    output.finish_reason in ("length", "max_tokens")
+                    and not visible_answer
+                    and state.grounded_tool_results > 0
+                    and not state.length_recovery_attempted
+                )
+                if should_recover_from_length:
+                    state.length_recovery_attempted = True
+                    self.messages.append({"role": "user", "content": _LENGTH_RECOVERY_PROMPT})
+                    rec_output = _RoundOutput()
+                    async for evt in self._stream_round(
+                        state=state,
+                        output=rec_output,
+                        model_id=model_id,
+                        system=round_system,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        use_tools=False,
+                        use_xml_thinking=False,
+                        thinking=False,
+                        prompt_cache=prompt_cache,
+                        disable_reasoning_prefill=False,
+                        thinking_enabled=False,
+                    ):
+                        yield evt
+                    _record_round_stats(
+                        state=state,
+                        output=rec_output,
+                        kind="length_recovery",
+                        tool_names=[],
+                        visible_text=rec_output.content,
+                        max_tokens=max_tokens,
+                        context_budget=effective_context_budget,
+                        max_tool_result=max_tool_result,
+                        max_rounds=max_rounds,
+                        tools_enabled=False,
+                        thinking_enabled=False,
+                        keep_tool_round_reasoning=False,
+                    )
+                    if state.done:
+                        return
+                    rec_visible = _strip_think_for_tool_parsing(
+                        _strip_think_blocks(rec_output.content),
+                    ).strip()
+                    if state.cancelled:
+                        if rec_visible:
+                            self.messages.append(_assistant_message(rec_visible, ""))
+                        yield self._build_done_event(state)
+                        return
+                    if rec_visible:
+                        state.recovered_from_length = True
+                        state.stop_reason = (
+                            "recovered_length"
+                            if rec_output.finish_reason not in ("length", "max_tokens")
+                            else "length"
+                        )
+                        self.messages.append(_assistant_message(rec_visible, ""))
+                    else:
+                        state.stop_reason = (
+                            "length" if rec_output.finish_reason in ("length", "max_tokens") else "empty"
+                        )
+                        self.messages.append(_assistant_message(rec_output.content, ""))
+                    yield self._build_done_event(state)
+                    return
+
                 answer_round_no_answer = (
                     answer_after_first_grounding
                     and not allow_tool_execution
@@ -1347,7 +1522,7 @@ class ChatEngine:
                 round_idx=round_idx,
                 tool_calls=tool_calls,
                 history_content=history_content,
-                history_reasoning=history_reasoning,
+                history_reasoning=history_reasoning if keep_tool_round_reasoning else "",
                 max_tool_result=max_tool_result,
                 state=state,
             ):
@@ -1443,6 +1618,7 @@ class ChatEngine:
         thinking: bool,
         prompt_cache: bool,
         disable_reasoning_prefill: bool,
+        thinking_enabled: bool | None = None,
     ) -> AsyncGenerator[ChatEvent, None]:
         """Stream one provider completion with retry + cancellation.
 
@@ -1474,6 +1650,7 @@ class ChatEngine:
             tool_choice="auto" if tools else "",
             prompt_cache=prompt_cache,
             disable_reasoning_prefill=disable_reasoning_prefill,
+            thinking_enabled=thinking_enabled,
         )
 
         attempt = 0
@@ -1484,6 +1661,10 @@ class ChatEngine:
             output.thinking_content = ""
             output.tool_calls = []
             output.finish_reason = ""
+            output.prompt_tokens = 0
+            output.completion_tokens = 0
+            output.cache_creation_tokens = 0
+            output.cache_read_tokens = 0
             parser = _ThinkingParser() if use_xml_thinking else None
             reasoning_mode: str | None = None
             reasoning_pending = ""
@@ -1497,10 +1678,10 @@ class ChatEngine:
                         break
 
                     if chunk.usage:
-                        state.total_prompt_tokens += chunk.usage.prompt_tokens
-                        state.total_completion_tokens += chunk.usage.completion_tokens
-                        state.total_cache_creation += chunk.usage.cache_creation_tokens
-                        state.total_cache_read += chunk.usage.cache_read_tokens
+                        output.prompt_tokens += chunk.usage.prompt_tokens
+                        output.completion_tokens += chunk.usage.completion_tokens
+                        output.cache_creation_tokens += chunk.usage.cache_creation_tokens
+                        output.cache_read_tokens += chunk.usage.cache_read_tokens
 
                     if chunk.stop_reason:
                         output.finish_reason = chunk.stop_reason
@@ -1568,6 +1749,11 @@ class ChatEngine:
                         if isinstance(evt, ThinkingEvent):
                             output.thinking_content += evt.text
                         yield evt
+
+                state.total_prompt_tokens += output.prompt_tokens
+                state.total_completion_tokens += output.completion_tokens
+                state.total_cache_creation += output.cache_creation_tokens
+                state.total_cache_read += output.cache_read_tokens
 
                 if local_cancelled:
                     state.cancelled = True
@@ -1792,6 +1978,8 @@ class ChatEngine:
             yield ToolResultEvent(tc["name"], post_result, server, tc_id)
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
+            if tool_status == "success" and _tool_result_is_substantive_evidence(tc["name"], post_result):
+                state.grounded_tool_results += 1
 
             # Truncate large results in live history only past max_tool_result.
             history_result = _truncate_tool_result(post_result, max_tool_result)
@@ -1898,6 +2086,8 @@ class ChatEngine:
             cache_read_tokens=state.total_cache_read,
             stop_reason=stop_reason,
             denied_tool_calls=state.denied_tool_calls,
+            rounds=list(state.round_stats),
+            recovered_from_length=state.recovered_from_length,
         )
 
     async def close(self):

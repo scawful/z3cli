@@ -201,6 +201,8 @@ class DoneParams(TypedDict):
     request_id: NotRequired[str]
     end_status: NotRequired[str]
     stop_reason: NotRequired[str]
+    rounds: NotRequired[list[dict[str, Any]]]
+    recovered_from_length: NotRequired[bool]
 
 
 class ReadyModelInfo(TypedDict):
@@ -607,6 +609,8 @@ def done_params(
     request_id: str | None = None,
     end_status: str | None = None,
     stop_reason: str | None = None,
+    rounds: list[dict[str, Any]] | None = None,
+    recovered_from_length: bool | None = None,
 ) -> DoneParams:
     payload: DoneParams = {
         "prompt_tokens": prompt_tokens,
@@ -623,6 +627,10 @@ def done_params(
         payload["end_status"] = end_status
     if stop_reason:
         payload["stop_reason"] = stop_reason
+    if rounds:
+        payload["rounds"] = rounds
+    if recovered_from_length is not None:
+        payload["recovered_from_length"] = bool(recovered_from_length)
     return payload
 
 

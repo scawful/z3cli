@@ -180,6 +180,7 @@ class ModelConfig:
     aliases: list[str] = field(default_factory=list)
     teacher_router: str = ""
     reasoning_mode: str = ""
+    keep_tool_round_reasoning: bool | None = None
 
     @property
     def disable_reasoning_prefill(self) -> bool:
@@ -654,6 +655,11 @@ def load_registry(
             ],
             teacher_router=str(raw_model.get("teacher_router", "") or "").strip(),
             reasoning_mode=str(raw_model.get("reasoning_mode", raw_model.get("reasoning", "")) or "").strip(),
+            keep_tool_round_reasoning=(
+                bool(raw_model["keep_tool_round_reasoning"])
+                if "keep_tool_round_reasoning" in raw_model and raw_model["keep_tool_round_reasoning"] is not None
+                else None
+            ),
         )
         for alias in models[name].aliases:
             alias_name = _normalize_profile_name(alias)

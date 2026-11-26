@@ -107,6 +107,9 @@ class CompletionRequest:
     # templates that support assistant prefill continuation. This avoids
     # generating hidden reasoning tokens when a model profile opts out.
     disable_reasoning_prefill: bool = False
+    # Per-request override to suppress thinking via backend request kwargs
+    # without altering existing assistant-prefill behavior on callers.
+    thinking_enabled: bool | None = None
 
 
 @dataclass
@@ -197,9 +200,10 @@ class LocalProvider:
         }
         if self._seed is not None:
             payload["seed"] = self._seed
-        if request.disable_reasoning_prefill:
-            # LM Studio renders Qwen3.5/3.8 templates with thinking on unless told otherwise.
+        if request.disable_reasoning_prefill or request.thinking_enabled is False:
+            # LM Studio uses reasoning_effort="none"; llama-server --jinja uses chat_template_kwargs.
             payload["reasoning_effort"] = "none"
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if request.prompt_cache:
             # Used by llama.cpp server for KV prefix reuse; ignored by backends without it.
             payload["cache_prompt"] = True
@@ -466,8 +470,9 @@ class SSHOpenAIProvider:
             "max_tokens": request.max_tokens,
             "stream": False,
         }
-        if request.disable_reasoning_prefill:
+        if request.disable_reasoning_prefill or request.thinking_enabled is False:
             payload["reasoning_effort"] = "none"
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if request.tools:
             payload["tools"] = request.tools
             payload["tool_choice"] = request.tool_choice

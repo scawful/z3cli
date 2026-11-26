@@ -65,6 +65,7 @@ from app.shared_runtime import (
     maybe_reset_engine_for_topic_shift,
     persist_state as _persist_state,
     resolve_focus_context as _resolve_focus_context,
+    resolve_keep_tool_round_reasoning,
     resolve_max_tool_result,
     resolve_request_model_name,
     use_lean_llamacpp_prompt,
@@ -499,6 +500,8 @@ async def handle_chat(
     request_tool_ms = 0
     end_status = "success"
     stop_reason = ""
+    turn_rounds: list[dict[str, Any]] = []
+    recovered_from_length = False
     turn_id = _next_turn_id(state)
 
     # Record user message to session
@@ -600,6 +603,7 @@ async def handle_chat(
         tools_available = bool(effective_bridge and state.tools_enabled and target.tools_enabled)
         use_native_tools = bool(tools_available and target.native_tools)
         max_tool_result = resolve_max_tool_result(target)
+        keep_tool_round_reasoning = resolve_keep_tool_round_reasoning(target)
         answer_after_grounding_system = (
             build_oracle_answer_after_grounding_prompt(message)
             if target.name in ORACLE_FAMILY_MODELS
@@ -668,6 +672,8 @@ async def handle_chat(
                 use_tools=use_native_tools,
                 thinking=use_thinking,
                 disable_reasoning_prefill=target.disable_reasoning_prefill,
+                keep_tool_round_reasoning=keep_tool_round_reasoning,
+                context_budget=target.context_budget,
                 max_tool_result=max_tool_result,
                 prompt_cache=target.prompt_cache,
                 answer_after_first_grounding=bool(answer_after_grounding_system),
@@ -857,6 +863,10 @@ async def handle_chat(
                     cache_read_tokens += event.cache_read_tokens
                     if not event.ok and event.stop_reason != "cancelled":
                         stop_reason = event.stop_reason
+                    if event.rounds:
+                        turn_rounds.extend(event.rounds)
+                    if event.recovered_from_length:
+                        recovered_from_length = True
                     _persist_state(state, model_name=target.name)
                     target_done = True
                     break
@@ -912,6 +922,8 @@ async def handle_chat(
         request_id=request_id or None,
         end_status=end_status,
         stop_reason=stop_reason or None,
+        rounds=turn_rounds or None,
+        recovered_from_length=True if recovered_from_length else None,
     ))
 
     if req_id is not None:

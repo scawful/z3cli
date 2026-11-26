@@ -1361,3 +1361,15 @@ def resolve_max_tool_result(target: ModelConfig) -> int:
     ):
         return 12000
     return 0
+
+
+def resolve_keep_tool_round_reasoning(target: ModelConfig) -> bool:
+    """Drop prior-round reasoning on intermediate tool calls for local/bounded models."""
+    if target.keep_tool_round_reasoning is not None:
+        return bool(target.keep_tool_round_reasoning)
+    if (
+        target.provider in ("studio", "llamacpp", "ollama")
+        or (target.context_budget and target.context_budget <= 32768)
+    ):
+        return False
+    return True
