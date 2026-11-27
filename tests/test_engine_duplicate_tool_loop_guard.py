@@ -29,7 +29,13 @@ class _CountingBridge:
                     "parameters": {"type": "object", "properties": {}},
                 },
             }
-            for name in ("dungeon_list_sprites", "dungeon_describe_room", "workspace_write")
+            for name in (
+                "dungeon_list_sprites",
+                "dungeon_describe_room",
+                "workspace_write",
+                "list_skills",
+                "read_skill",
+            )
         ]
 
     async def call_tool(self, name: str, args: dict) -> str:
@@ -40,11 +46,21 @@ class _CountingBridge:
             return json.dumps({"ok": True, "room_id": args.get("room"), "doors": 5})
         if name == "workspace_write":
             return json.dumps({"ok": True, "written": True})
+        if name == "list_skills":
+            return json.dumps({
+                "ok": True,
+                "skills": [
+                    {"name": "z3ed-dungeon-edit-commands"},
+                    {"name": "oos-dungeon-workshop"},
+                ],
+            })
+        if name == "read_skill":
+            return json.dumps({"ok": True, "name": args.get("name", ""), "content": "Use dungeon-describe-room."})
         return json.dumps({"ok": True})
 
     @property
     def tool_count(self) -> int:
-        return 3
+        return 5
 
     @property
     def server_names(self) -> list[str]:
@@ -52,7 +68,7 @@ class _CountingBridge:
 
     @property
     def server_tool_counts(self) -> dict[str, int]:
-        return {"z3ed": 3}
+        return {"z3ed": 5}
 
     async def close(self) -> None:
         return None
@@ -192,5 +208,57 @@ class DuplicateToolLoopGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer, "Room 0x59 has 1 sprite from cached tool output.")
         self.assertEqual(len(provider.requests), 5)
         self.assertIn("Tool calls are closed for this turn", provider.requests[-1][0]["content"])
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "complete")
+
+    async def test_list_skills_filtered_retry_after_full_catalog_is_blocked(self) -> None:
+        bridge = _CountingBridge()
+        provider = ScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="list_skills", arguments="{}")])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c2", name="list_skills", arguments='{"filter": "dungeon"}')])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c3", name="read_skill", arguments='{"name": "z3ed-dungeon-edit-commands"}')])],
+            [text("Read z3ed-dungeon-edit-commands after cached full catalog.")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge)
+
+        events = [e async for e in engine.chat("inspect dungeon room", "oracle-mythic", max_rounds=6)]
+
+        self.assertEqual(
+            bridge.calls,
+            [
+                ("list_skills", {}),
+                ("read_skill", {"name": "z3ed-dungeon-edit-commands"}),
+            ],
+        )
+        tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
+        self.assertEqual(len(tool_results), 3)
+        self.assertIn("LOOP DETECTED", tool_results[1].result)
+        self.assertIn("read_skill", tool_results[1].result)
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "complete")
+
+    async def test_list_skills_filtered_first_allows_subsequent_unfiltered_call(self) -> None:
+        bridge = _CountingBridge()
+        provider = ScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="list_skills", arguments='{"filter": "foo"}')])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c2", name="list_skills", arguments="{}")])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c3", name="list_skills", arguments='{"filter": "bar"}')])],
+            [text("Loaded full catalog on second call; blocked third filtered retry.")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge)
+
+        events = [e async for e in engine.chat("check skills", "oracle-mythic", max_rounds=6)]
+
+        self.assertEqual(
+            bridge.calls,
+            [
+                ("list_skills", {"filter": "foo"}),
+                ("list_skills", {}),
+            ],
+        )
+        tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
+        self.assertEqual(len(tool_results), 3)
+        self.assertNotIn("LOOP DETECTED", tool_results[1].result)
+        self.assertIn("LOOP DETECTED", tool_results[2].result)
         done = next(e for e in events if isinstance(e, DoneEvent))
         self.assertEqual(done.stop_reason, "complete")

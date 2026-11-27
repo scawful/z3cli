@@ -131,6 +131,8 @@ class _ChatState:
     denied_tool_calls: int = 0
     denied_signatures: set[tuple[str, str]] = field(default_factory=set)
     seen_readonly_tool_calls: dict[tuple[str, str], int] = field(default_factory=dict)
+    full_skill_list_loaded: bool = False
+    redundant_skill_list_blocks: int = 0
     force_answer_next_round: bool = False
     forced_answer_round: bool = False
     round_stats: list[dict[str, Any]] = field(default_factory=list)
@@ -2083,10 +2085,38 @@ class ChatEngine:
                 return
 
             canon_sig: tuple[str, str] | None = None
+            tool_name_lower = str(tc["name"] or "").strip().lower()
             is_mutating = _is_mutating_tool(tc["name"], args, bridge=bridge)
             if is_mutating:
                 state.seen_readonly_tool_calls.clear()
+                state.full_skill_list_loaded = False
+                state.redundant_skill_list_blocks = 0
             elif not _tool_exempt_from_dup_guard(tc["name"]):
+                if tool_name_lower == "list_skills" and state.full_skill_list_loaded:
+                    state.redundant_skill_list_blocks += 1
+                    loop_msg = (
+                        "LOOP DETECTED: list_skills already returned the full skill catalog "
+                        "earlier in this turn and it is in history. Do not call list_skills again "
+                        "with a filter; pick the exact relevant skill name from that list and "
+                        "call read_skill directly, or continue with your investigation."
+                    )
+                    if state.redundant_skill_list_blocks >= 2:
+                        state.force_answer_next_round = True
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": loop_msg,
+                    })
+                    yield ToolResultEvent(tc["name"], loop_msg, server, tc_id)
+                    await self._emit_tool_invocation(
+                        tool=tc["name"],
+                        arguments=tc["arguments"],
+                        server=server,
+                        call_id=tc_id,
+                        duration_ms=0.0,
+                        status="duplicate_blocked",
+                    )
+                    continue
                 canon_sig = _canonical_tool_signature(tc["name"], args)
                 prev_count = state.seen_readonly_tool_calls.get(canon_sig, 0)
                 if prev_count >= 1:
@@ -2161,6 +2191,8 @@ class ChatEngine:
             yield ToolResultEvent(tc["name"], post_result, server, tc_id)
             if canon_sig is not None and tool_status == "success":
                 state.seen_readonly_tool_calls[canon_sig] = 1
+                if tool_name_lower == "list_skills" and not str(args.get("filter") or "").strip():
+                    state.full_skill_list_loaded = True
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
             if tool_status == "success" and _tool_result_is_substantive_evidence(tc["name"], post_result):
