@@ -1540,6 +1540,7 @@ class ChatEngine:
         for round_idx in range(max_rounds + 1):
             if round_system:
                 self.set_system(round_system)
+            round_thinking = bool(thinking and not state.answer_round_retried)
             output = _RoundOutput()
             async for evt in self._stream_round(
                 state=state,
@@ -1549,10 +1550,11 @@ class ChatEngine:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 use_tools=use_tools,
-                use_xml_thinking=use_xml_thinking,
-                thinking=thinking,
+                use_xml_thinking=use_xml_thinking and round_thinking,
+                thinking=round_thinking,
                 prompt_cache=prompt_cache,
                 disable_reasoning_prefill=disable_reasoning_prefill,
+                thinking_enabled=False if state.answer_round_retried else None,
             ):
                 yield evt
 

@@ -72,6 +72,8 @@ class CompositeBridge:
 
     def __init__(self, bridges: list[ToolBridge] | None = None):
         self._bridges: list[ToolBridge] = []
+        self._bridge_entries: list[tuple[ToolBridge, int]] = []
+        self._registered_pairs: set[tuple[int, str]] = set()
         self._tools: list[dict] = []
         self._tool_bridge: dict[str, ToolBridge] = {}
         self._tool_actual: dict[str, str] = {}
@@ -87,48 +89,64 @@ class CompositeBridge:
         """Tool-name collisions recorded so far (order of occurrence)."""
         return tuple(self._collisions)
 
+    def _register_tool(self, bridge: ToolBridge, priority: int, tool: dict) -> None:
+        raw_fn = tool.get("function") or {}
+        actual_name = raw_fn.get("name")
+        if not isinstance(actual_name, str) or not actual_name:
+            return
+        pair = (id(bridge), actual_name)
+        if pair in self._registered_pairs:
+            return
+        self._registered_pairs.add(pair)
+
+        schema = deepcopy(tool)
+        function = schema.get("function") or {}
+        server_name = bridge.get_tool_server(actual_name)
+
+        if actual_name in self._tool_bridge:
+            incumbent_priority = self._tool_priority.get(actual_name, 0)
+            if priority > incumbent_priority:
+                # Newcomer wins: evict the incumbent to a prefixed name.
+                incumbent_server = self._tool_server.get(actual_name, "tool")
+                incumbent_exposed = self._allocate_exposed_name(incumbent_server, actual_name)
+                self._rekey_entry(actual_name, incumbent_exposed)
+                self._collisions.append(_BridgeCollision(
+                    tool=actual_name,
+                    winner_server=server_name or "?",
+                    loser_server=incumbent_server,
+                    loser_exposed=incumbent_exposed,
+                ))
+                exposed_name = actual_name
+            else:
+                # Incumbent wins: rename the newcomer.
+                exposed_name = self._allocate_exposed_name(server_name, actual_name)
+                function["name"] = exposed_name
+                self._collisions.append(_BridgeCollision(
+                    tool=actual_name,
+                    winner_server=self._tool_server.get(actual_name, "?"),
+                    loser_server=server_name or "?",
+                    loser_exposed=exposed_name,
+                ))
+        else:
+            exposed_name = actual_name
+
+        self._tools.append(schema)
+        self._tool_bridge[exposed_name] = bridge
+        self._tool_actual[exposed_name] = actual_name
+        self._tool_server[exposed_name] = server_name
+        self._tool_priority[exposed_name] = priority
+
+    def _sync_dynamic_tools(self) -> None:
+        """Register any tools dynamically revealed by child bridges (e.g. DeferredToolBridge)."""
+        for bridge, priority in self._bridge_entries:
+            for tool in bridge.get_openai_tools():
+                self._register_tool(bridge, priority, tool)
+
     def add_bridge(self, bridge: ToolBridge, priority: int = 0) -> None:
         self._bridges.append(bridge)
+        self._bridge_entries.append((bridge, priority))
         for tool in bridge.get_openai_tools():
-            schema = deepcopy(tool)
-            function = schema.get("function") or {}
-            actual_name = function.get("name")
-            if not isinstance(actual_name, str) or not actual_name:
-                continue
-            server_name = bridge.get_tool_server(actual_name)
-
-            if actual_name in self._tool_bridge:
-                incumbent_priority = self._tool_priority.get(actual_name, 0)
-                if priority > incumbent_priority:
-                    # Newcomer wins: evict the incumbent to a prefixed name.
-                    incumbent_server = self._tool_server.get(actual_name, "tool")
-                    incumbent_exposed = self._allocate_exposed_name(incumbent_server, actual_name)
-                    self._rekey_entry(actual_name, incumbent_exposed)
-                    self._collisions.append(_BridgeCollision(
-                        tool=actual_name,
-                        winner_server=server_name or "?",
-                        loser_server=incumbent_server,
-                        loser_exposed=incumbent_exposed,
-                    ))
-                    exposed_name = actual_name
-                else:
-                    # Incumbent wins: rename the newcomer.
-                    exposed_name = self._allocate_exposed_name(server_name, actual_name)
-                    function["name"] = exposed_name
-                    self._collisions.append(_BridgeCollision(
-                        tool=actual_name,
-                        winner_server=self._tool_server.get(actual_name, "?"),
-                        loser_server=server_name or "?",
-                        loser_exposed=exposed_name,
-                    ))
-            else:
-                exposed_name = actual_name
-
-            self._tools.append(schema)
-            self._tool_bridge[exposed_name] = bridge
-            self._tool_actual[exposed_name] = actual_name
-            self._tool_server[exposed_name] = server_name
-            self._tool_priority[exposed_name] = priority
+            self._register_tool(bridge, priority, tool)
 
     @staticmethod
     def _prefix_name(server: str, actual: str) -> str:
@@ -170,9 +188,12 @@ class CompositeBridge:
         return tuple(self._bridges)
 
     def get_openai_tools(self) -> list[dict]:
+        self._sync_dynamic_tools()
         return self._tools
 
     async def call_tool(self, name: str, arguments: dict) -> str:
+        if name not in self._tool_bridge:
+            self._sync_dynamic_tools()
         bridge = self._tool_bridge.get(name)
         if bridge is None:
             return f"Error: Unknown tool '{name}'"
@@ -180,10 +201,14 @@ class CompositeBridge:
         return await bridge.call_tool(actual_name, arguments)
 
     def get_tool_server(self, tool_name: str) -> str:
+        if tool_name not in self._tool_server:
+            self._sync_dynamic_tools()
         return self._tool_server.get(tool_name, "unknown")
 
     def is_write_tool(self, tool_name: str) -> bool | None:
         """Delegate to the underlying bridge that owns the tool."""
+        if tool_name not in self._tool_bridge:
+            self._sync_dynamic_tools()
         bridge = self._tool_bridge.get(tool_name)
         if bridge is None:
             return None
@@ -198,6 +223,7 @@ class CompositeBridge:
 
     @property
     def tool_count(self) -> int:
+        self._sync_dynamic_tools()
         return len(self._tools)
 
     @property

@@ -338,3 +338,78 @@ class DuplicateToolLoopGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("LOOP DETECTED", tool_results[1].result)
         done = next(e for e in events if isinstance(e, DoneEvent))
         self.assertEqual(done.stop_reason, "complete")
+
+    async def test_composite_bridge_exposes_tools_revealed_by_nested_deferred_bridge(self) -> None:
+        from core.deferred_tools import DeferredToolBridge
+        from core.tool_bridge import CompositeBridge, ReadOnlyBridge
+
+        class _InnerDungeonBridge(_CountingBridge):
+            def get_openai_tools(self) -> list[dict]:
+                tools = super().get_openai_tools()
+                tools.append({
+                    "type": "function",
+                    "function": {
+                        "name": "dungeon_list_objects",
+                        "description": "List all objects in a dungeon room.",
+                        "parameters": {"type": "object", "properties": {"room": {"type": "string"}}},
+                    },
+                })
+                return tools
+
+            async def call_tool(self, name: str, args: dict) -> str:
+                if name == "dungeon_list_objects":
+                    self.calls.append((name, dict(args)))
+                    return json.dumps({"ok": True, "room": args.get("room"), "objects": []})
+                return await super().call_tool(name, args)
+
+        class _AuxBridge:
+            def get_tool_server(self, name: str) -> str:
+                return "aux"
+
+            def get_openai_tools(self) -> list[dict]:
+                return [{
+                    "type": "function",
+                    "function": {
+                        "name": "spawn_subagent",
+                        "description": "Auxiliary tool.",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }]
+
+            async def call_tool(self, name: str, args: dict) -> str:
+                return json.dumps({"ok": True})
+
+            @property
+            def tool_count(self) -> int:
+                return 1
+
+            @property
+            def server_names(self) -> list[str]:
+                return ["aux"]
+
+            @property
+            def server_tool_counts(self) -> dict[str, int]:
+                return {"aux": 1}
+
+            async def close(self) -> None:
+                return None
+
+        inner = _InnerDungeonBridge()
+        deferred = DeferredToolBridge(inner, core=["dungeon_list_sprites"])
+        composite = CompositeBridge([ReadOnlyBridge(deferred), _AuxBridge()])
+
+        initial_names = {t["function"]["name"] for t in composite.get_openai_tools()}
+        self.assertIn("tool_search", initial_names)
+        self.assertIn("dungeon_list_sprites", initial_names)
+        self.assertIn("spawn_subagent", initial_names)
+        self.assertNotIn("dungeon_list_objects", initial_names)
+
+        search_res = json.loads(await composite.call_tool("tool_search", {"query": "objects"}))
+        self.assertIn("dungeon_list_objects", search_res.get("revealed", []))
+
+        updated_names = {t["function"]["name"] for t in composite.get_openai_tools()}
+        self.assertIn("dungeon_list_objects", updated_names)
+        self.assertEqual(composite.get_tool_server("dungeon_list_objects"), "z3ed")
+        call_res = json.loads(await composite.call_tool("dungeon_list_objects", {"room": "0x10B"}))
+        self.assertTrue(call_res["ok"])
+        self.assertEqual(call_res["room"], "0x10B")
