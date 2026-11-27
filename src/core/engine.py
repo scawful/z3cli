@@ -954,6 +954,37 @@ def _compact_json_node(node: Any, sample_n: int, threshold: int, depth: int) -> 
     return node
 
 
+def _compact_skill_catalog(parsed: dict[str, Any], max_chars: int) -> str | None:
+    """Trim skill descriptions before dropping skill entries in large list_skills results."""
+    skills = parsed.get("skills")
+    if not isinstance(skills, list) or not skills:
+        return None
+    if not all(isinstance(item, dict) and "name" in item for item in skills):
+        return None
+    for desc_limit in (160, 120, 80, 40, 0):
+        slim_skills: list[dict[str, str]] = []
+        for item in skills:
+            name = str(item.get("name") or "")
+            entry: dict[str, str] = {"name": name}
+            if desc_limit > 0:
+                desc = str(item.get("description") or "").strip()
+                if desc:
+                    entry["description"] = (
+                        desc[:desc_limit].rstrip() + "..."
+                        if len(desc) > desc_limit
+                        else desc
+                    )
+            slim_skills.append(entry)
+        candidate = {**parsed, "skills": slim_skills}
+        pretty = json.dumps(candidate, indent=2, ensure_ascii=False)
+        if len(pretty) <= max_chars:
+            return pretty
+        tight = json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))
+        if len(tight) <= max_chars:
+            return tight
+    return None
+
+
 def _compact_large_json_tool_result(result: str, max_chars: int) -> str | None:
     """Compact oversized list fields inside JSON object outputs while keeping sibling keys."""
     stripped = str(result or "").lstrip()
@@ -965,6 +996,10 @@ def _compact_large_json_tool_result(result: str, max_chars: int) -> str | None:
         return None
     if not isinstance(parsed, dict):
         return None
+
+    skill_compacted = _compact_skill_catalog(parsed, max_chars)
+    if skill_compacted is not None:
+        return skill_compacted
 
     threshold = max(512, max_chars // 4)
     for sample_n in (8, 4, 2, 0):
@@ -2189,10 +2224,6 @@ class ChatEngine:
                     pass
 
             yield ToolResultEvent(tc["name"], post_result, server, tc_id)
-            if canon_sig is not None and tool_status == "success":
-                state.seen_readonly_tool_calls[canon_sig] = 1
-                if tool_name_lower == "list_skills" and not str(args.get("filter") or "").strip():
-                    state.full_skill_list_loaded = True
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
             if tool_status == "success" and _tool_result_is_substantive_evidence(tc["name"], post_result):
@@ -2200,6 +2231,19 @@ class ChatEngine:
 
             # Truncate large results in live history only past max_tool_result.
             history_result = _truncate_tool_result(post_result, max_tool_result, tool_name=tc["name"])
+            if canon_sig is not None and tool_status == "success":
+                state.seen_readonly_tool_calls[canon_sig] = 1
+                result_was_truncated = (
+                    '"_truncated": true' in history_result
+                    or '"_truncated":true' in history_result
+                    or "... [truncated " in history_result
+                )
+                if (
+                    tool_name_lower == "list_skills"
+                    and not str(args.get("filter") or "").strip()
+                    and not result_was_truncated
+                ):
+                    state.full_skill_list_loaded = True
             self.messages.append({
                 "role": "tool",
                 "tool_call_id": tc_id,

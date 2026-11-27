@@ -262,3 +262,79 @@ class DuplicateToolLoopGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LOOP DETECTED", tool_results[2].result)
         done = next(e for e in events if isinstance(e, DoneEvent))
         self.assertEqual(done.stop_reason, "complete")
+
+    def test_truncate_tool_result_preserves_all_skill_names_for_large_list_skills(self) -> None:
+        from core.engine import _truncate_tool_result
+
+        skills = [
+            {
+                "name": f"alpha-skill-{i:02d}",
+                "description": (
+                    "Detailed workflow guidance for subagent coordination and tool usage " * 4
+                ),
+            }
+            for i in range(58)
+        ] + [
+            {
+                "name": "oos-dungeon-workshop",
+                "description": "Dungeon room editing knowledge for Oracle of Secrets.",
+            },
+            {
+                "name": "z3ed-dungeon-edit-commands",
+                "description": "Safe 2026 CLI workflows for dungeon room inspection via z3ed.",
+            },
+        ]
+        raw = json.dumps({"ok": True, "skills": skills, "count": len(skills)})
+        self.assertGreater(len(raw), 18000)
+
+        compacted = _truncate_tool_result(raw, 12000, tool_name="list_skills")
+        self.assertLessEqual(len(compacted), 12000)
+        parsed = json.loads(compacted)
+        names = [item["name"] for item in parsed["skills"]]
+        self.assertEqual(len(names), 60)
+        self.assertIn("oos-dungeon-workshop", names)
+        self.assertIn("z3ed-dungeon-edit-commands", names)
+        self.assertNotIn("_truncated", parsed["skills"])
+
+    async def test_truncated_list_skills_does_not_block_filtered_retry(self) -> None:
+        class _HugeSkillCatalogBridge(_CountingBridge):
+            async def call_tool(self, name: str, args: dict) -> str:
+                self.calls.append((name, dict(args)))
+                if name == "list_skills":
+                    if args.get("filter"):
+                        return json.dumps({
+                            "ok": True,
+                            "skills": [{"name": "z3ed-dungeon-edit-commands", "description": "Dungeon CLI."}],
+                        })
+                    return json.dumps({
+                        "ok": True,
+                        "skills": [
+                            {"name": f"skill-{i:03d}-long-identifier", "description": "desc " * 20}
+                            for i in range(80)
+                        ],
+                    })
+                return await super().call_tool(name, args)
+
+        bridge = _HugeSkillCatalogBridge()
+        provider = ScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="list_skills", arguments="{}")])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c2", name="list_skills", arguments='{"filter": "dungeon"}')])],
+            [text("Found z3ed-dungeon-edit-commands via filtered fallback after truncated list_skills.")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge)
+
+        # Very small max_tool_result forces sampled _truncated fallback even with desc_limit=0.
+        events = [e async for e in engine.chat("check skills", "oracle-mythic", max_tool_result=500, max_rounds=6)]
+
+        self.assertEqual(
+            bridge.calls,
+            [
+                ("list_skills", {}),
+                ("list_skills", {"filter": "dungeon"}),
+            ],
+        )
+        tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
+        self.assertEqual(len(tool_results), 2)
+        self.assertNotIn("LOOP DETECTED", tool_results[1].result)
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "complete")
