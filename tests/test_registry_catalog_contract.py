@@ -5,7 +5,7 @@ from app.runtime import resolve_model_name, resolve_targets_with_reason
 def test_oracle_mythic_targets_somaria_27b_and_resolves_alias() -> None:
     models, _routers = load_registry()
 
-    assert models["oracle-mythic"].model_id == "gguf/zelda/somaria-27b-v2p2-q4km.gguf"
+    assert models["oracle-mythic"].model_id == "gguf/zelda/somaria-27b-v2p3-sft-q6k.gguf"
     assert models["oracle-mythic"].visibility == "advanced"
     assert models["oracle-mythic"].hide_if_unavailable
     resolved, alias_hit = resolve_model_name("somaria-27b", models)

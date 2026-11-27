@@ -5,7 +5,7 @@ enforce = false
 note = "Multi-expert Oracle planner & router delegating to oracle-mythic, oracle-vision, oracle, and research"
 
 [aliases.oracle-mythic]
-note = "Somaria-27B (Qwen3.8-27B Dataset v2.2 SFT+DPO) flagship workstation lane"
+note = "Somaria-27B (Qwen3.8-27B Dataset v2.3 Wave 4 SFT Q6_K) flagship workstation lane"
 
 [aliases.oracle]
 note = "Installed 14B Oracle v8 · q4km fallback mainline until Somaria-27B promotes"
