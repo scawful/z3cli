@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import unittest
+from typing import AsyncGenerator
 
 from core.engine import ChatEngine, DoneEvent, TextEvent, ToolResultEvent
-from core.provider import CompletionChunk, ToolCallDelta, UsageInfo
+from core.provider import CompletionChunk, CompletionRequest, ToolCallDelta, UsageInfo
 from test_engine_reasoning_history import ScriptedProvider, reasoning, text
+
+
+class _CapturingScriptedProvider(ScriptedProvider):
+    """ScriptedProvider that also captures full CompletionRequest objects."""
+
+    def __init__(self, scripts: list[list[CompletionChunk]]) -> None:
+        super().__init__(scripts)
+        self.full_requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncGenerator[CompletionChunk, None]:
+        self.full_requests.append(copy.deepcopy(request))
+        async for chunk in super().stream(request):
+            yield chunk
 
 
 class _CountingBridge:
@@ -413,3 +428,98 @@ class DuplicateToolLoopGuardTests(unittest.IsolatedAsyncioTestCase):
         call_res = json.loads(await composite.call_tool("dungeon_list_objects", {"room": "0x10B"}))
         self.assertTrue(call_res["ok"])
         self.assertEqual(call_res["room"], "0x10B")
+
+    async def test_empty_final_reply_after_tools_outside_forced_round_recovers_once(self) -> None:
+        bridge = _CountingBridge()
+        provider = _CapturingScriptedProvider([
+            [
+                CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="dungeon_describe_room", arguments='{"room":"0x59"}')]),
+                CompletionChunk(usage=UsageInfo(prompt_tokens=120, completion_tokens=14), stop_reason="tool_use"),
+            ],
+            # Outside forced_answer_round: model thinks then finishes with empty visible text.
+            [
+                reasoning("Inspecting doors and sprites..."),
+                CompletionChunk(usage=UsageInfo(prompt_tokens=180, completion_tokens=20), stop_reason="stop"),
+            ],
+            # Bounded recovery retry with tools=None, thinking_enabled=False, and prose prompt.
+            [
+                text("Room 0x59 has 5 doors and staircase to 103."),
+                CompletionChunk(usage=UsageInfo(prompt_tokens=210, completion_tokens=16), stop_reason="stop"),
+            ],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge)
+
+        events = [
+            e async for e in engine.chat(
+                "inspect room 0x59",
+                "oracle-mythic",
+                system="You are Somaria-27B.",
+                thinking=True,
+                max_rounds=1,
+            )
+        ]
+
+        answer = "".join(e.text for e in events if isinstance(e, TextEvent))
+        self.assertEqual(answer, "Room 0x59 has 5 doors and staircase to 103.")
+        self.assertEqual(len(provider.full_requests), 3)
+        recovery_req = provider.full_requests[2]
+        self.assertIsNone(recovery_req.tools)
+        self.assertIs(recovery_req.thinking_enabled, False)
+        self.assertIn("You are Somaria-27B.", recovery_req.system)
+        self.assertIn("Tool calls are closed for this turn", recovery_req.system)
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "complete")
+        self.assertTrue(done.ok)
+        self.assertEqual(done.prompt_tokens, 510)
+        self.assertEqual(done.completion_tokens, 50)
+        self.assertEqual([r["kind"] for r in done.rounds], ["tool", "answer", "empty_recovery"])
+        self.assertFalse(done.rounds[-1]["effective_limits"]["tools_enabled"])
+        self.assertFalse(done.rounds[-1]["effective_limits"]["thinking_enabled"])
+
+    async def test_empty_recovery_after_tools_preserves_empty_stop_telemetry_when_retry_still_empty(self) -> None:
+        bridge = _CountingBridge()
+        provider = _CapturingScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="dungeon_list_sprites", arguments='{"room":"0x59"}')])],
+            [reasoning("Thinking only"), CompletionChunk(usage=UsageInfo(prompt_tokens=100, completion_tokens=10), stop_reason="stop")],
+            # Recovery retry still returns only <think> (empty visible answer):
+            [text("<think>still empty</think>"), CompletionChunk(usage=UsageInfo(prompt_tokens=130, completion_tokens=8), stop_reason="stop")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge)
+
+        events = [e async for e in engine.chat("inspect room 0x59", "oracle-mythic", thinking=True, max_rounds=6)]
+
+        self.assertEqual(len(provider.full_requests), 3)
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "empty")
+        self.assertFalse(done.ok)
+        self.assertEqual([r["kind"] for r in done.rounds], ["tool", "answer", "empty_recovery"])
+        self.assertEqual(done.rounds[-1]["visible_chars"], 0)
+
+    async def test_empty_recovery_after_tools_preserves_length_and_denied_stop_telemetry(self) -> None:
+        async def deny_writes(tool_name: str, *_args) -> bool:
+            return tool_name != "workspace_write"
+
+        bridge = _CountingBridge()
+        provider = _CapturingScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="workspace_write", arguments="{}")])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c2", name="dungeon_list_sprites", arguments='{"room":"0x59"}')])],
+            [reasoning("Empty after mixed rounds"), CompletionChunk(stop_reason="stop")],
+            [text("Room 0x59 inspected; write skipped."), CompletionChunk(stop_reason="stop")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge, permission_hook=deny_writes)
+        events = [e async for e in engine.chat("inspect", "oracle-mythic", thinking=True, max_rounds=6)]
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "denied")
+        self.assertEqual(done.denied_tool_calls, 1)
+        self.assertEqual("".join(e.text for e in events if isinstance(e, TextEvent)), "Room 0x59 inspected; write skipped.")
+
+        length_provider = _CapturingScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="dungeon_list_sprites", arguments='{"room":"0x59"}')])],
+            [reasoning("Empty stop"), CompletionChunk(stop_reason="stop")],
+            [text("Partial"), CompletionChunk(stop_reason="length")],
+        ])
+        length_engine = ChatEngine(provider=length_provider, bridge=_CountingBridge())
+        length_events = [e async for e in length_engine.chat("inspect", "oracle-mythic", thinking=True, max_rounds=6)]
+        length_done = next(e for e in length_events if isinstance(e, DoneEvent))
+        self.assertEqual(length_done.stop_reason, "length")
+        self.assertFalse(length_done.ok)

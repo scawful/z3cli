@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 
-CONTROL_COMMANDS = {"route", "models"}
+CONTROL_COMMANDS = {"route", "models", "playtest-triage"}
 LEGACY_REPL_FLAGS = {"--legacy-repl", "--repl"}
 BACKEND_ONLY_FLAGS = {
     "--list-loaded",

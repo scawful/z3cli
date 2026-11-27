@@ -27,6 +27,10 @@ def main() -> int:
 
         asyncio.run(bridge_main(argv))
         return 0
+    if argv and argv[0].strip().lower() == "playtest-triage":
+        from app.playtest_triage import main as playtest_triage_main
+
+        return playtest_triage_main(argv[1:])
 
     if is_headless_invocation(argv):
         from app.headless import headless_main

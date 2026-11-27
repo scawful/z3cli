@@ -123,6 +123,7 @@ class _ChatState:
     done: bool = False
     last_tool_round_grounded: bool = False
     grounded_tool_results: int = 0
+    executed_tool_calls: int = 0
     answer_round_retried: bool = False
     length_recovery_attempted: bool = False
     recovered_from_length: bool = False
@@ -1513,6 +1514,11 @@ class ChatEngine:
         allow_manual_execution = use_tools if allow_manual_tool_calls is None else allow_manual_tool_calls
         allow_tool_execution = use_tools or allow_manual_execution
         base_system = system
+        effective_base_system = base_system or (
+            str(self.messages[0].get("content") or "")
+            if self.messages and self.messages[0].get("role") == "system"
+            else ""
+        )
         round_system = base_system
         if round_system:
             self.set_system(round_system)
@@ -1596,12 +1602,13 @@ class ChatEngine:
                 max_tool_result=max_tool_result,
                 max_rounds=max_rounds,
                 tools_enabled=bool(use_tools),
-                thinking_enabled=bool(thinking and not disable_reasoning_prefill),
+                thinking_enabled=bool(round_thinking and not disable_reasoning_prefill),
                 keep_tool_round_reasoning=bool(keep_reasoning and keep_tool_round_reasoning),
             )
 
             if not tool_calls:
                 visible_answer = _strip_think_for_tool_parsing(_strip_think_blocks(history_content)).strip()
+                has_plain_answer = _content_has_plain_answer(visible_answer)
                 should_recover_from_length = (
                     output.finish_reason in ("length", "max_tokens")
                     and not visible_answer
@@ -1610,78 +1617,72 @@ class ChatEngine:
                 )
                 if should_recover_from_length:
                     state.length_recovery_attempted = True
-                    self.messages.append({"role": "user", "content": _LENGTH_RECOVERY_PROMPT})
-                    rec_output = _RoundOutput()
-                    async for evt in self._stream_round(
+                    async for evt in self._run_recovery_round(
                         state=state,
-                        output=rec_output,
+                        message=message,
                         model_id=model_id,
                         system=round_system,
                         temperature=temperature,
                         max_tokens=max_tokens,
-                        use_tools=False,
-                        use_xml_thinking=False,
-                        thinking=False,
                         prompt_cache=prompt_cache,
-                        disable_reasoning_prefill=False,
-                        thinking_enabled=False,
-                    ):
-                        yield evt
-                    _record_round_stats(
-                        state=state,
-                        output=rec_output,
-                        kind="length_recovery",
-                        tool_names=[],
-                        visible_text=rec_output.content,
-                        max_tokens=max_tokens,
-                        context_budget=effective_context_budget,
+                        disable_reasoning_prefill=disable_reasoning_prefill,
+                        effective_context_budget=effective_context_budget,
                         max_tool_result=max_tool_result,
                         max_rounds=max_rounds,
-                        tools_enabled=False,
-                        thinking_enabled=False,
-                        keep_tool_round_reasoning=False,
-                    )
-                    if state.done:
-                        return
-                    rec_visible = _strip_think_for_tool_parsing(
-                        _strip_think_blocks(rec_output.content),
-                    ).strip()
-                    if state.cancelled:
-                        if rec_visible:
-                            self.messages.append(_assistant_message(rec_visible, ""))
-                        yield self._build_done_event(state)
-                        return
-                    if rec_visible:
-                        state.recovered_from_length = True
-                        state.stop_reason = (
-                            "recovered_length"
-                            if rec_output.finish_reason not in ("length", "max_tokens")
-                            else "length"
-                        )
-                        self.messages.append(_assistant_message(rec_visible, ""))
-                    else:
-                        state.stop_reason = (
-                            "length" if rec_output.finish_reason in ("length", "max_tokens") else "empty"
-                        )
-                        self.messages.append(_assistant_message(rec_output.content, ""))
-                    yield self._build_done_event(state)
+                        strip_thinking=strip_thinking,
+                        kind="length_recovery",
+                        append_user_prompt=_LENGTH_RECOVERY_PROMPT,
+                        is_length_recovery=True,
+                    ):
+                        yield evt
                     return
 
                 answer_round_no_answer = (
                     (answer_after_first_grounding or state.forced_answer_round)
                     and not allow_tool_execution
-                    and not _content_has_plain_answer(history_content)
+                    and not has_plain_answer
                 )
-                if answer_round_no_answer and not state.answer_round_retried:
-                    # The model spent its tools-disabled answer round emitting
-                    # another (suppressed) tool call. Retry once with an
-                    # explicit prose-only instruction before falling back.
+                empty_after_tools = (
+                    output.finish_reason not in ("length", "max_tokens")
+                    and not has_plain_answer
+                    and state.executed_tool_calls > 0
+                )
+                if (
+                    (
+                        empty_after_tools
+                        or (answer_round_no_answer and output.finish_reason not in ("length", "max_tokens"))
+                    )
+                    and not state.answer_round_retried
+                ):
+                    # Local models can finish with empty/think-only/suppressed-tool
+                    # visible content after tool rounds even outside forced_answer_round.
+                    # Perform one bounded recovery retry with tools and thinking disabled.
                     state.answer_round_retried = True
+                    use_tools = False
+                    allow_tool_execution = False
                     round_system = _merge_system_prompt(
-                        _merge_system_prompt(base_system, answer_after_grounding_system),
+                        _merge_system_prompt(effective_base_system, answer_after_grounding_system),
                         _ANSWER_ROUND_PROSE_RETRY_PROMPT,
                     )
-                    continue
+                    async for evt in self._run_recovery_round(
+                        state=state,
+                        message=message,
+                        model_id=model_id,
+                        system=round_system,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        prompt_cache=prompt_cache,
+                        disable_reasoning_prefill=disable_reasoning_prefill,
+                        effective_context_budget=effective_context_budget,
+                        max_tool_result=max_tool_result,
+                        max_rounds=max_rounds,
+                        strip_thinking=strip_thinking,
+                        kind="empty_recovery",
+                        is_length_recovery=False,
+                    ):
+                        yield evt
+                    return
+
                 if answer_round_no_answer:
                     fallback = _grounded_fallback_answer_from_history(message, self.messages)
                     if fallback:
@@ -1734,6 +1735,107 @@ class ChatEngine:
         yield self._build_done_event(state)
 
     # -- orchestration helpers --------------------------------------------
+
+    async def _run_recovery_round(
+        self,
+        *,
+        state: _ChatState,
+        message: str | list[dict],
+        model_id: str,
+        system: str,
+        temperature: float,
+        max_tokens: int,
+        prompt_cache: bool,
+        disable_reasoning_prefill: bool,
+        effective_context_budget: int,
+        max_tool_result: int,
+        max_rounds: int,
+        strip_thinking: bool,
+        kind: str,
+        append_user_prompt: str = "",
+        is_length_recovery: bool = False,
+    ) -> AsyncGenerator[ChatEvent, None]:
+        """Run one bounded tools-off, thinking-off recovery round and finish the turn."""
+        if system:
+            self.set_system(system)
+        if append_user_prompt:
+            self.messages.append({"role": "user", "content": append_user_prompt})
+        rec_output = _RoundOutput()
+        async for evt in self._stream_round(
+            state=state,
+            output=rec_output,
+            model_id=model_id,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            use_tools=False,
+            use_xml_thinking=False,
+            thinking=False,
+            prompt_cache=prompt_cache,
+            disable_reasoning_prefill=False if is_length_recovery else disable_reasoning_prefill,
+            thinking_enabled=False,
+        ):
+            yield evt
+
+        rec_history_content = (
+            rec_output.content
+            if is_length_recovery
+            else (_strip_think_blocks(rec_output.content) if strip_thinking else rec_output.content)
+        )
+        _record_round_stats(
+            state=state,
+            output=rec_output,
+            kind=kind,
+            tool_names=[],
+            visible_text=rec_history_content,
+            max_tokens=max_tokens,
+            context_budget=effective_context_budget,
+            max_tool_result=max_tool_result,
+            max_rounds=max_rounds,
+            tools_enabled=False,
+            thinking_enabled=False,
+            keep_tool_round_reasoning=False,
+        )
+        if state.done:
+            return
+
+        rec_visible = _strip_think_for_tool_parsing(
+            _strip_think_blocks(rec_output.content),
+        ).strip()
+        if state.cancelled:
+            if rec_visible:
+                self.messages.append(_assistant_message(rec_visible, ""))
+            yield self._build_done_event(state)
+            return
+
+        if is_length_recovery:
+            if rec_visible:
+                state.recovered_from_length = True
+                state.stop_reason = (
+                    "recovered_length"
+                    if rec_output.finish_reason not in ("length", "max_tokens")
+                    else "length"
+                )
+                self.messages.append(_assistant_message(rec_visible, ""))
+            else:
+                state.stop_reason = (
+                    "length" if rec_output.finish_reason in ("length", "max_tokens") else "empty"
+                )
+                self.messages.append(_assistant_message(rec_output.content, ""))
+        else:
+            if not _content_has_plain_answer(rec_visible):
+                fallback = _grounded_fallback_answer_from_history(message, self.messages)
+                if fallback:
+                    rec_history_content = fallback
+                    rec_visible = fallback
+                    yield TextEvent(fallback)
+            if rec_output.finish_reason in ("length", "max_tokens"):
+                state.stop_reason = "length"
+            elif not _content_has_plain_answer(rec_visible):
+                state.stop_reason = "empty"
+            self.messages.append(_assistant_message(rec_history_content, ""))
+
+        yield self._build_done_event(state)
 
     async def _maybe_compact(self) -> AsyncGenerator[ChatEvent, None]:
         """Pre-prompt compaction with bounded timeout.
@@ -2226,6 +2328,7 @@ class ChatEngine:
                     pass
 
             yield ToolResultEvent(tc["name"], post_result, server, tc_id)
+            state.executed_tool_calls += 1
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
             if tool_status == "success" and _tool_result_is_substantive_evidence(tc["name"], post_result):
