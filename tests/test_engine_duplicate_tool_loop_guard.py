@@ -146,3 +146,51 @@ class DuplicateToolLoopGuardTests(unittest.IsolatedAsyncioTestCase):
         )
         tool_results = [e for e in events if isinstance(e, ToolResultEvent)]
         self.assertFalse(any("LOOP DETECTED" in e.result for e in tool_results))
+
+    def test_truncate_tool_result_compacts_large_json_lists_preserving_siblings(self) -> None:
+        from core.engine import _truncate_tool_result
+
+        big_room = {
+            "room_id": 89,
+            "name": "Skull Woods",
+            "objects": [{"object_id": f"0x{i:03X}", "x": i % 64, "y": i % 64, "note": "padding " * 10} for i in range(120)],
+            "doors": [{"direction": "south", "type": "0x0A", "position": 1}],
+            "staircases": [{"to": 103, "tile_x": 53, "tile_y": 4}],
+            "chests": [],
+            "relationships": {"entrances": ["0x2B"]},
+        }
+        raw = json.dumps(big_room, indent=2)
+        self.assertGreater(len(raw), 12000)
+
+        compacted = _truncate_tool_result(raw, 12000, tool_name="dungeon_describe_room")
+        self.assertLessEqual(len(compacted), 12000)
+        parsed = json.loads(compacted)
+        self.assertEqual(parsed["room_id"], 89)
+        self.assertEqual(parsed["doors"], big_room["doors"])
+        self.assertEqual(parsed["staircases"], big_room["staircases"])
+        self.assertEqual(parsed["chests"], [])
+        self.assertEqual(parsed["relationships"], {"entrances": ["0x2B"]})
+        self.assertTrue(parsed["objects"]["_truncated"])
+        self.assertEqual(parsed["objects"]["total_items"], 120)
+
+    async def test_forced_answer_round_retries_empty_visible_output(self) -> None:
+        bridge = _CountingBridge()
+        provider = ScriptedProvider([
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="dungeon_list_sprites", arguments='{"room":"0x59"}')])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c2", name="dungeon_list_sprites", arguments='{"room":"0x59"}')])],
+            [CompletionChunk(tool_calls=[ToolCallDelta(id="c3", name="dungeon_list_sprites", arguments='{"room":"0x59"}')])],
+            # Forced answer round emits only <think> (empty visible answer):
+            [reasoning("Wait, let me think..."), CompletionChunk(usage=UsageInfo(prompt_tokens=200, completion_tokens=10), stop_reason="stop")],
+            # Retry round sees _ANSWER_ROUND_PROSE_RETRY_PROMPT and writes prose answer:
+            [text("Room 0x59 has 1 sprite from cached tool output."), CompletionChunk(usage=UsageInfo(prompt_tokens=220, completion_tokens=12), stop_reason="stop")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=bridge)
+
+        events = [e async for e in engine.chat("inspect room 0x59", "oracle-mythic", max_rounds=8)]
+
+        answer = "".join(e.text for e in events if isinstance(e, TextEvent))
+        self.assertEqual(answer, "Room 0x59 has 1 sprite from cached tool output.")
+        self.assertEqual(len(provider.requests), 5)
+        self.assertIn("Tool calls are closed for this turn", provider.requests[-1][0]["content"])
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(done.stop_reason, "complete")

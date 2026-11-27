@@ -132,6 +132,7 @@ class _ChatState:
     denied_signatures: set[tuple[str, str]] = field(default_factory=set)
     seen_readonly_tool_calls: dict[tuple[str, str], int] = field(default_factory=dict)
     force_answer_next_round: bool = False
+    forced_answer_round: bool = False
     round_stats: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -932,14 +933,64 @@ _LARGE_RESULT_HINTS = {
 }
 
 
+def _compact_json_node(node: Any, sample_n: int, threshold: int, depth: int) -> Any:
+    if isinstance(node, dict) and depth < 3:
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if isinstance(v, list) and len(json.dumps(v, ensure_ascii=False)) > threshold:
+                out[k] = {
+                    "_truncated": True,
+                    "total_items": len(v),
+                    "shown_items": min(sample_n, len(v)),
+                    "sample": v[:sample_n],
+                }
+            elif isinstance(v, dict):
+                out[k] = _compact_json_node(v, sample_n, threshold, depth + 1)
+            else:
+                out[k] = v
+        return out
+    return node
+
+
+def _compact_large_json_tool_result(result: str, max_chars: int) -> str | None:
+    """Compact oversized list fields inside JSON object outputs while keeping sibling keys."""
+    stripped = str(result or "").lstrip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    threshold = max(512, max_chars // 4)
+    for sample_n in (8, 4, 2, 0):
+        compacted = _compact_json_node(parsed, sample_n, threshold, 0)
+        if compacted == parsed:
+            return None
+        pretty = json.dumps(compacted, indent=2, ensure_ascii=False)
+        if len(pretty) <= max_chars:
+            return pretty
+        tight = json.dumps(compacted, ensure_ascii=False, separators=(",", ":"))
+        if len(tight) <= max_chars:
+            return tight
+    return None
+
+
 def _truncate_tool_result(result: str, max_chars: int, *, tool_name: str = "") -> str:
     """Truncate a tool result if it exceeds *max_chars*.
 
     Preserves the first and last portions of the result so the model
     sees context from both ends, with a truncation marker in the middle.
+    For structured JSON objects, first compacts oversized array fields
+    so sibling metadata keys remain valid and unclipped.
     """
     if max_chars <= 0 or len(result) <= max_chars:
         return result
+    compacted = _compact_large_json_tool_result(result, max_chars)
+    if compacted is not None:
+        return compacted
     keep = max_chars // 2
     lines = result.splitlines()
     total_lines = len(lines)
@@ -1578,7 +1629,7 @@ class ChatEngine:
                     return
 
                 answer_round_no_answer = (
-                    answer_after_first_grounding
+                    (answer_after_first_grounding or state.forced_answer_round)
                     and not allow_tool_execution
                     and not _content_has_plain_answer(history_content)
                 )
@@ -1624,6 +1675,7 @@ class ChatEngine:
             if state.force_answer_next_round:
                 use_tools = False
                 allow_tool_execution = False
+                state.forced_answer_round = True
                 round_system = _merge_system_prompt(
                     base_system,
                     "You repeated an identical tool call multiple times. Stop calling tools "
