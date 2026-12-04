@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ZeldaRemoteCore
 
@@ -10,41 +11,46 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .chat: return "Chat & Subagents"
-        case .evals: return "Eval Runner"
-        case .logs: return "Stderr & Logs"
+        case .chat: return "Chat"
+        case .evals: return "Eval Lab"
+        case .logs: return "Diagnostics"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .chat: return "bubble.left.and.text.bubble.right"
-        case .evals: return "checkmark.seal"
-        case .logs: return "terminal"
+        case .chat: return "bubble.left.and.text.bubble.right.fill"
+        case .evals: return "checkmark.seal.fill"
+        case .logs: return "terminal.fill"
         }
     }
 }
 
 struct MainWorkspaceView: View {
+    @Binding var themeNameRaw: String
     @ObservedObject var profileStore: HarnessProfileStore
     @ObservedObject var backendStore: BackendStore
     @ObservedObject var evalStore: EvalRunnerStore
+    @ObservedObject var localServer: LocalQwenServerManager
     @Binding var selectedSection: WorkspaceSection
     @Binding var showInspector: Bool
 
+    @Environment(\.studioTheme) private var theme
     @State private var editingProfile: HarnessProfile?
     @State private var isCreatingProfile = false
 
     var body: some View {
         NavigationSplitView {
-            sidebarContent
-                .navigationSplitViewColumnWidth(min: 250, ideal: 280, max: 340)
+            sidebarView
+                .navigationSplitViewColumnWidth(min: 248, ideal: 268, max: 320)
         } detail: {
-            detailContent
+            detailView
+                .background(theme.canvas)
         }
+        .tint(theme.primary)
         .inspector(isPresented: $showInspector) {
-            InspectorPaneView(backendStore: backendStore)
-                .inspectorColumnWidth(min: 260, ideal: 300, max: 380)
+            InspectorPaneView(backendStore: backendStore, localServer: localServer)
+                .inspectorColumnWidth(min: 270, ideal: 310, max: 390)
         }
         .sheet(item: $editingProfile) { profile in
             HarnessProfileEditorSheet(
@@ -59,6 +65,7 @@ struct MainWorkspaceView: View {
             } onCancel: {
                 isCreatingProfile = false
             }
+            .environment(\.studioTheme, theme)
         }
         .sheet(isPresented: Binding(
             get: { backendStore.pendingPermission != nil },
@@ -70,6 +77,7 @@ struct MainWorkspaceView: View {
         )) {
             if let perm = backendStore.pendingPermission {
                 PermissionApprovalSheet(permission: perm, store: backendStore)
+                    .environment(\.studioTheme, theme)
             }
         }
         .sheet(isPresented: Binding(
@@ -82,28 +90,40 @@ struct MainWorkspaceView: View {
         )) {
             if let review = backendStore.pendingReview {
                 WriteReviewSheet(review: review, store: backendStore)
+                    .environment(\.studioTheme, theme)
             }
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                statusPill
+                activeStatusPill
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    Task { try? await backendStore.newSession() }
+                } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
+                }
+                .disabled(backendStore.messages.isEmpty && backendStore.subagentRuns.isEmpty)
+                .help("New Chat Session (⌘N)")
+
                 if let selected = profileStore.selectedProfile {
-                    if backendStore.connectionState == "ready" || backendStore.connectionState == "connected" || backendStore.connectionState == "connecting" {
+                    let isLive = backendStore.connectionState == "ready"
+                        || backendStore.connectionState == "connected"
+                        || backendStore.connectionState == "connecting"
+                    if isLive {
                         Button {
                             Task { await backendStore.restartActiveHarness() }
                         } label: {
                             Label("Restart", systemImage: "arrow.clockwise")
                         }
-                        .help("Restart active harness")
+                        .help("Restart Active Harness (⌘R)")
 
                         Button {
                             backendStore.disconnect()
                         } label: {
-                            Label("Disconnect", systemImage: "eject")
+                            Label("Disconnect", systemImage: "eject.fill")
                         }
-                        .help("Disconnect harness")
+                        .help("Disconnect Harness")
                     } else {
                         Button {
                             Task { await backendStore.connect(profile: selected) }
@@ -111,6 +131,8 @@ struct MainWorkspaceView: View {
                             Label("Connect", systemImage: "bolt.fill")
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(theme.primary)
+                        .foregroundStyle(Color.black)
                     }
                 }
 
@@ -119,143 +141,272 @@ struct MainWorkspaceView: View {
                 } label: {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
+                .help("Toggle Runtime Inspector (⌘⌥I)")
             }
         }
     }
 
-    private var sidebarContent: some View {
-        List {
-            Section("Workspace") {
-                ForEach(WorkspaceSection.allCases) { section in
-                    Button {
-                        selectedSection = section
-                    } label: {
-                        HStack {
-                            Label(section.title, systemImage: section.systemImage)
-                            Spacer()
-                            if section == .logs && !backendStore.stderrLog.isEmpty {
-                                Text("\(backendStore.stderrLog.count)")
-                                    .font(.caption2.monospacedDigit())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.secondary.opacity(0.2), in: Capsule())
-                            }
-                        }
-                        .padding(.vertical, 3)
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            selectedSection == section ? Color.accentColor.opacity(0.16) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                    }
-                    .buttonStyle(.plain)
+    // MARK: - Sidebar
+
+    private var sidebarView: some View {
+        VStack(spacing: 0) {
+            brandHeader
+            Divider().overlay(theme.border)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    navSection
+                    localRuntimeCard
+                    harnessProfilesSection
                 }
+                .padding(12)
+            }
+        }
+        .background(theme.sidebar)
+    }
+
+    private var brandHeader: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(theme.primary.opacity(0.14))
+                    .frame(width: 30, height: 30)
+                TriforceEmblem(size: 16, color: theme.primary)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Z3Studio")
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundStyle(theme.textPrimary)
+                Text("Oracle Harness")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(theme.textMuted)
+            }
+            Spacer()
+            themeDots
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private var themeDots: some View {
+        HStack(spacing: 5) {
+            ForEach(Z3ThemeName.allCases) { option in
+                let p = option.palette
+                let selected = themeNameRaw == option.rawValue
+                Button {
+                    themeNameRaw = option.rawValue
+                } label: {
+                    Circle()
+                        .fill(p.primary)
+                        .frame(width: 10, height: 10)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white, lineWidth: selected ? 1.5 : 0)
+                                .padding(-2)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("\(option.displayName) Palette")
+            }
+        }
+    }
+
+    private var navSection: some View {
+        VStack(spacing: 4) {
+            ForEach(WorkspaceSection.allCases) { section in
+                let isSelected = selectedSection == section
+                Button {
+                    selectedSection = section
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: section.systemImage)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isSelected ? theme.primary : theme.textSecondary)
+                            .frame(width: 18)
+                        Text(section.title)
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? theme.textPrimary : theme.textSecondary)
+                        Spacer()
+                        if section == .logs && !backendStore.stderrLog.isEmpty {
+                            Text("\(backendStore.stderrLog.count)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .foregroundStyle(theme.warning)
+                                .background(theme.warning.opacity(0.14), in: Capsule())
+                        }
+                        if section == .evals && evalStore.isRunning {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        isSelected ? theme.surfaceElevated : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isSelected ? theme.borderStrong : Color.clear, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var localRuntimeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("LOCAL M5 RUNTIME")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(theme.textMuted)
+                Spacer()
+                Button {
+                    Task { await localServer.refreshStatus() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Check http://127.0.0.1:8080/health")
             }
 
-            Section("Harness Profiles") {
-                ForEach(profileStore.profiles) { profile in
-                    harnessRow(profile)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    StatusDot(
+                        color: runtimeColor,
+                        pulsing: localServer.state == .starting,
+                        size: 7
+                    )
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Qwen4-35B-A3B")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(theme.textPrimary)
+                        Text("\(localServer.state.label) · :\(localServer.port)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                    Spacer()
                 }
 
-                HStack(spacing: 8) {
+                if case .stopped = localServer.state {
                     Button {
-                        isCreatingProfile = true
-                        editingProfile = HarnessProfile(
-                            name: "New Harness Profile",
-                            kind: .customJSONRPCStdio,
-                            executablePath: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
-                            arguments: ["-m", "z3cli", "--serve", "--no-auto-start-server"],
-                            workingDirectory: "/Users/scawful/src/hobby/z3cli",
-                            endpointURL: "http://127.0.0.1:8080/v1",
-                            modelName: "qwen4-35b-a3b-mac"
-                        )
+                        Task { await localServer.startManagedServer() }
                     } label: {
-                        Label("Add Profile", systemImage: "plus")
+                        Label("Start llama-server", systemImage: "play.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-
-                    Button("Reset Defaults") {
-                        profileStore.resetBuiltIns()
+                    .tint(theme.primary)
+                } else if case .runningManaged = localServer.state {
+                    Button(role: .destructive) {
+                        localServer.stopManagedServer()
+                    } label: {
+                        Label("Stop Managed Server", systemImage: "stop.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .foregroundStyle(.secondary)
+                } else if case .error = localServer.state {
+                    Button {
+                        Task { await localServer.startManagedServer() }
+                    } label: {
+                        Label("Retry Start", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .padding(.top, 4)
             }
+            .padding(10)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(theme.border, lineWidth: 1)
+            )
         }
-        .listStyle(.sidebar)
     }
 
-    private func harnessRow(_ profile: HarnessProfile) -> some View {
-        let isSelected = profileStore.selectedProfileID == profile.id
-        let isActive = backendStore.activeProfile?.id == profile.id
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusColor(isActive: isActive))
-                    .frame(width: 8, height: 8)
-                Text(profile.name)
-                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                    .lineLimit(2)
+    private var harnessProfilesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("HARNESSES")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(theme.textMuted)
                 Spacer()
+                Button {
+                    isCreatingProfile = true
+                    editingProfile = HarnessProfile(
+                        name: "Custom z3cli Harness",
+                        kind: .customJSONRPCStdio,
+                        executablePath: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
+                        arguments: ["-m", "z3cli", "--serve", "--no-auto-start-server"],
+                        workingDirectory: "/Users/scawful/src/hobby/z3cli",
+                        endpointURL: "http://127.0.0.1:8080/v1",
+                        modelName: "qwen4-35b-a3b-mac"
+                    )
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.primary)
+                }
+                .buttonStyle(.plain)
+                .help("Add Custom Harness Profile")
             }
-            HStack(spacing: 6) {
-                Text(profile.kind.displayName)
-                    .font(.caption2)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                if !profile.modelName.isEmpty {
-                    Text(profile.modelName)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+
+            VStack(spacing: 6) {
+                ForEach(profileStore.profiles) { profile in
+                    SidebarHarnessCard(
+                        profile: profile,
+                        isSelected: profileStore.selectedProfileID == profile.id,
+                        isActive: backendStore.activeProfile?.id == profile.id,
+                        connectionState: backendStore.connectionState,
+                        onSelect: { profileStore.select(profile.id) },
+                        onConnectToggle: {
+                            profileStore.select(profile.id)
+                            if backendStore.activeProfile?.id == profile.id
+                                && (backendStore.connectionState == "ready" || backendStore.connectionState == "connected")
+                            {
+                                backendStore.disconnect()
+                            } else {
+                                Task { await backendStore.connect(profile: profile) }
+                            }
+                        },
+                        onEdit: {
+                            isCreatingProfile = false
+                            editingProfile = profile
+                        },
+                        onDuplicate: {
+                            let copy = profileStore.duplicate(profile)
+                            isCreatingProfile = false
+                            editingProfile = copy
+                        },
+                        onDelete: {
+                            profileStore.delete(id: profile.id)
+                        },
+                        canDelete: profileStore.profiles.count > 1
+                    )
                 }
             }
-        }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            profileStore.select(profile.id)
-        }
-        .onTapGesture(count: 2) {
-            profileStore.select(profile.id)
-            Task { await backendStore.connect(profile: profile) }
-        }
-        .contextMenu {
-            Button("Connect Now") {
-                profileStore.select(profile.id)
-                Task { await backendStore.connect(profile: profile) }
+
+            Button("Reset Built-In Harnesses") {
+                profileStore.resetBuiltIns()
             }
-            Button("Edit Profile...") {
-                isCreatingProfile = false
-                editingProfile = profile
-            }
-            Button("Duplicate") {
-                let copy = profileStore.duplicate(profile)
-                isCreatingProfile = false
-                editingProfile = copy
-            }
-            if profileStore.profiles.count > 1 {
-                Divider()
-                Button("Delete", role: .destructive) {
-                    profileStore.delete(id: profile.id)
-                }
-            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(theme.textMuted)
+            .padding(.top, 2)
         }
     }
 
     @ViewBuilder
-    private var detailContent: some View {
+    private var detailView: some View {
         switch selectedSection {
         case .chat:
             ChatWorkspaceView(
@@ -272,75 +423,261 @@ struct MainWorkspaceView: View {
         }
     }
 
-    private var statusPill: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(statusColor(isActive: backendStore.activeProfile != nil))
-                .frame(width: 8, height: 8)
-            Text(backendStore.activeProfile?.name ?? "No Harness Active")
-                .font(.caption.weight(.medium))
-            Text("· \(backendStore.connectionState)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var activeStatusPill: some View {
+        HStack(spacing: 8) {
+            StatusDot(
+                color: statusColor(isActive: backendStore.activeProfile != nil),
+                pulsing: backendStore.connectionState == "connecting" || backendStore.isStreaming,
+                size: 7.5
+            )
+            Text(backendStore.activeProfile?.name ?? "No Harness Connected")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+            if let cfg = backendStore.config {
+                Text("·")
+                    .foregroundStyle(theme.textMuted)
+                Text(cfg.activeModel)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(theme.tint(forModel: cfg.activeModel))
+                Text("· \(cfg.mode)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.textSecondary)
+            }
             if let tokS = backendStore.lastTurnTokensPerSec {
-                Text(String(format: "· %.1f tok/s", tokS))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                StudioBadge(text: String(format: "%.1f tok/s", tokS), color: theme.accent)
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.secondary.opacity(0.12), in: Capsule())
+        .padding(.vertical, 5)
+        .background(theme.surfaceElevated, in: Capsule())
+        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+    }
+
+    private var runtimeColor: Color {
+        switch localServer.state {
+        case .runningManaged, .runningExternal: return theme.success
+        case .starting: return theme.warning
+        case .error: return theme.danger
+        case .stopped: return theme.textMuted
+        }
     }
 
     private func statusColor(isActive: Bool) -> Color {
-        guard isActive else { return .secondary.opacity(0.45) }
+        guard isActive else { return theme.textMuted }
         switch backendStore.connectionState {
-        case "ready", "connected": return .green
-        case "connecting": return .orange
-        case "error": return .red
-        default: return .secondary.opacity(0.5)
+        case "ready", "connected": return theme.success
+        case "connecting": return theme.warning
+        case "error": return theme.danger
+        default: return theme.textMuted
+        }
+    }
+}
+
+private struct SidebarHarnessCard: View {
+    let profile: HarnessProfile
+    let isSelected: Bool
+    let isActive: Bool
+    let connectionState: String
+    let onSelect: () -> Void
+    let onConnectToggle: () -> Void
+    let onEdit: () -> Void
+    let onDuplicate: () -> Void
+    let onDelete: () -> Void
+    let canDelete: Bool
+
+    @Environment(\.studioTheme) private var theme
+    @State private var isHovering = false
+
+    private var isLive: Bool {
+        isActive && (connectionState == "ready" || connectionState == "connected" || connectionState == "connecting")
+    }
+
+    private var dotColor: Color {
+        guard isActive else { return theme.textMuted.opacity(0.6) }
+        switch connectionState {
+        case "ready", "connected": return theme.success
+        case "connecting": return theme.warning
+        case "error": return theme.danger
+        default: return theme.textMuted.opacity(0.6)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                StatusDot(
+                    color: dotColor,
+                    pulsing: isActive && connectionState == "connecting",
+                    size: 7
+                )
+                Text(profile.name)
+                    .font(.system(size: 12, weight: isSelected || isActive ? .semibold : .medium))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if isHovering || isSelected || isLive {
+                    HStack(spacing: 4) {
+                        Button(action: onConnectToggle) {
+                            Image(systemName: isLive ? "eject.fill" : "bolt.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(isLive ? theme.warning : theme.primary)
+                                .frame(width: 20, height: 20)
+                                .background(Color.white.opacity(0.06), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(isLive ? "Disconnect" : "Connect Harness")
+
+                        Button(action: onEdit) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 10))
+                                .foregroundStyle(theme.textSecondary)
+                                .frame(width: 20, height: 20)
+                                .background(Color.white.opacity(0.06), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Edit Harness")
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text(profile.kind.displayName)
+                    .font(.system(size: 10, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .foregroundStyle(theme.textSecondary)
+                    .background(Color.white.opacity(0.06), in: Capsule())
+
+                if !profile.modelName.isEmpty {
+                    Text(profile.modelName)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(theme.tint(forModel: profile.modelName))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            isActive
+                ? theme.surfaceElevated
+                : (isSelected ? theme.surface : Color.white.opacity(0.025)),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(
+                    isActive ? theme.primary.opacity(0.55) : (isSelected ? theme.borderStrong : theme.border),
+                    lineWidth: 1
+                )
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .onTapGesture {
+            onSelect()
+        }
+        .contextMenu {
+            Button(isLive ? "Disconnect" : "Connect Now", action: onConnectToggle)
+            Button("Edit Profile...", action: onEdit)
+            Button("Duplicate", action: onDuplicate)
+            if canDelete {
+                Divider()
+                Button("Delete", role: .destructive, action: onDelete)
+            }
         }
     }
 }
 
 struct LogConsoleView: View {
     @ObservedObject var backendStore: BackendStore
+    @Environment(\.studioTheme) private var theme
+    @State private var filterText = ""
+
+    private var filteredLines: [String] {
+        let needle = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return backendStore.stderrLog }
+        return backendStore.stderrLog.filter { $0.localizedCaseInsensitiveContains(needle) }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Harness Stderr & Diagnostics")
-                    .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Diagnostics & Harness Stderr")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundStyle(theme.textPrimary)
+                    Text("\(backendStore.stderrLog.count) buffered diagnostic lines")
+                        .font(.caption)
+                        .foregroundStyle(theme.textSecondary)
+                }
+
                 Spacer()
+
+                TextField("Filter logs...", text: $filterText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 220)
+
+                Button {
+                    let all = filteredLines.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(all, forType: .string)
+                } label: {
+                    Label("Copy All", systemImage: "doc.on.doc")
+                }
+                .disabled(filteredLines.isEmpty)
+
                 Button("Clear") {
                     backendStore.clearStderrLog()
                 }
                 .disabled(backendStore.stderrLog.isEmpty)
             }
-            .padding([.top, .horizontal])
 
-            Divider()
-
-            if backendStore.stderrLog.isEmpty {
+            if filteredLines.isEmpty {
                 ContentUnavailableView(
-                    "No Stderr Output",
+                    "No Diagnostic Lines",
                     systemImage: "terminal",
-                    description: Text("Diagnostics, tool telemetry, and non-JSON lines from stdio harnesses appear here.")
+                    description: Text("Stdio stderr, startup warnings, and non-JSON harness logs appear here.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.codeBackground, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(backendStore.stderrLog.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(Array(filteredLines.enumerated()), id: \.offset) { idx, line in
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("\(idx + 1)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(theme.textMuted)
+                                    .frame(width: 34, alignment: .trailing)
+                                Text(line)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(lineColor(line))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }
-                    .padding()
+                    .padding(14)
                 }
+                .background(theme.codeBackground, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
             }
         }
+        .padding(18)
+        .background(theme.canvas)
+    }
+
+    private func lineColor(_ line: String) -> Color {
+        let lower = line.lowercased()
+        if lower.contains("error") || lower.contains("traceback") || lower.contains("exception") {
+            return theme.danger
+        }
+        if lower.contains("warn") {
+            return theme.warning
+        }
+        return theme.textPrimary
     }
 }

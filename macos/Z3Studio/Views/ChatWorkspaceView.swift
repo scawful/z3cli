@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ZeldaRemoteCore
 
@@ -5,45 +6,59 @@ struct ChatWorkspaceView: View {
     @ObservedObject var profileStore: HarnessProfileStore
     @ObservedObject var backendStore: BackendStore
 
+    @Environment(\.studioTheme) private var theme
     @State private var input = ""
     @State private var modelOverride = ""
     @State private var showSubagents = true
 
     private let modes = ["manual", "adaptive", "orchestrator", "trace", "debug", "author"]
 
+    private var isConnected: Bool {
+        backendStore.connectionState == "ready" || backendStore.connectionState == "connected"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let err = backendStore.error, !err.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(err)
-                        .font(.caption)
-                        .textSelection(.enabled)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.orange.opacity(0.12))
-                Divider()
+                errorBanner(err)
             }
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    VStack(spacing: 0) {
                         if backendStore.messages.isEmpty && !backendStore.isStreaming {
-                            emptyBanner
+                            welcomeHero
+                                .padding(.top, 36)
+                                .padding(.horizontal, 24)
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 16) {
+                                ForEach(backendStore.messages) { msg in
+                                    TimelineMessageRow(message: msg) { resendText in
+                                        input = resendText
+                                    }
+                                }
+
+                                if !backendStore.toolEvents.isEmpty && backendStore.isStreaming {
+                                    activeToolsStrip
+                                }
+
+                                if backendStore.isStreaming
+                                    || !backendStore.streamingContent.isEmpty
+                                    || !backendStore.streamingThinking.isEmpty
+                                {
+                                    streamingAssistantRow
+                                        .id("streaming-card")
+                                }
+                            }
+                            .frame(maxWidth: 820, alignment: .leading)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 20)
+                            .padding(.bottom, 16)
                         }
-                        ForEach(backendStore.messages) { msg in
-                            MessageCardView(message: msg)
-                        }
-                        if backendStore.isStreaming || !backendStore.streamingContent.isEmpty || !backendStore.streamingThinking.isEmpty {
-                            streamingCard
-                                .id("streaming-card")
-                        }
-                        Color.clear.frame(height: 1).id("bottom-anchor")
+
+                        Color.clear.frame(height: 8).id("bottom-anchor")
                     }
-                    .padding(14)
+                    .frame(maxWidth: .infinity)
                 }
                 .onChange(of: backendStore.messages.count) { _, _ in
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
@@ -54,200 +69,401 @@ struct ChatWorkspaceView: View {
             }
 
             if !backendStore.subagentRuns.isEmpty {
-                Divider()
-                subagentLanePanel
+                subagentLaneDrawer
             }
 
-            Divider()
-            composerPanel
+            composerDock
         }
+        .background(theme.canvas)
     }
 
-    private var emptyBanner: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Z3Studio Harness Workspace")
-                .font(.title3.weight(.semibold))
-            Text("Connect any built-in or custom harness in the sidebar, send prompts here, or switch to the Eval Runner tab to benchmark across backends.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            if let selected = profileStore.selectedProfile,
-               backendStore.connectionState != "ready" && backendStore.connectionState != "connected"
-            {
-                Button("Connect \(selected.name)") {
-                    Task { await backendStore.connect(profile: selected) }
+    // MARK: - Welcome Hero
+
+    private var welcomeHero: some View {
+        VStack(spacing: 22) {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(theme.primary.opacity(0.14))
+                        .frame(width: 64, height: 64)
+                        .overlay(
+                            Circle().stroke(theme.primary.opacity(0.35), lineWidth: 1)
+                        )
+                    TriforceEmblem(size: 30, color: theme.primary)
                 }
-                .buttonStyle(.borderedProminent)
+
+                Text("Oracle Harness Studio")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .foregroundStyle(theme.textPrimary)
+
+                if let active = backendStore.activeProfile, isConnected {
+                    HStack(spacing: 8) {
+                        StatusDot(color: theme.success, size: 7)
+                        Text("Connected to \(active.name)")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(theme.textSecondary)
+                        if let cfg = backendStore.config {
+                            StudioBadge(text: cfg.activeModel, color: theme.tint(forModel: cfg.activeModel))
+                            StudioBadge(text: "\(cfg.toolCount) tools", color: theme.accent)
+                        }
+                    }
+                } else if let selected = profileStore.selectedProfile {
+                    VStack(spacing: 10) {
+                        Text("Selected: \(selected.name) · \(selected.kind.displayName)")
+                            .font(.callout)
+                            .foregroundStyle(theme.textSecondary)
+                        Button {
+                            Task { await backendStore.connect(profile: selected) }
+                        } label: {
+                            Label("Connect \(selected.name)", systemImage: "bolt.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(theme.primary)
+                        .foregroundStyle(Color.black)
+                    }
+                }
             }
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(ZeldaWorkflows.presets) { preset in
+                    Button {
+                        if isConnected {
+                            input = preset.prompt
+                        } else if let selected = profileStore.selectedProfile {
+                            input = preset.prompt
+                            Task { await backendStore.connect(profile: selected) }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: iconForPreset(preset.id))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.primary)
+                                Text(preset.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(theme.textMuted)
+                            }
+                            Text(preset.prompt)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .padding(13)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(theme.border, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: 740)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: 780)
     }
 
-    private var streamingCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func iconForPreset(_ id: String) -> String {
+        switch id {
+        case "explain-asm": return "cpu"
+        case "trace-crash": return "ladybug.fill"
+        case "room-edit": return "square.grid.3x3.topleft.filled"
+        default: return "arrow.triangle.branch"
+        }
+    }
+
+    // MARK: - Streaming & Active Tools
+
+    private var activeToolsStrip: some View {
+        let recent = Array(backendStore.toolEvents.suffix(3))
+        return VStack(alignment: .leading, spacing: 6) {
+            ForEach(recent) { ev in
+                HStack(spacing: 8) {
+                    if ev.finishedAt == nil {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.success)
+                    }
+                    Text(ev.server.isEmpty ? ev.name : "\(ev.server) · \(ev.name)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.navi)
+                    if !ev.arguments.isEmpty {
+                        Text(ev.arguments)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(theme.textMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
+            }
+        }
+    }
+
+    private var streamingAssistantRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(theme.primary.opacity(0.16))
+                        .frame(width: 24, height: 24)
+                    TriforceEmblem(size: 11, color: theme.primary)
+                }
+                Text(backendStore.config?.activeModel ?? "Assistant")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
                 ProgressView()
-                    .controlSize(.small)
-                Text("ASSISTANT (STREAMING)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .controlSize(.mini)
                 if let tool = backendStore.activeToolName {
                     let elapsed = backendStore.activeToolStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
-                    Text("Tool: \(tool) (\(elapsed)s)")
-                        .font(.caption.monospaced())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.blue.opacity(0.15), in: Capsule())
+                    StudioBadge(text: "\(tool) · \(elapsed)s", color: theme.navi)
                 }
+                Spacer()
             }
 
             if !backendStore.streamingThinking.isEmpty {
-                DisclosureGroup("Thinking (\(backendStore.streamingThinking.count) chars)") {
-                    Text(backendStore.streamingThinking)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.caption.weight(.medium))
+                ReasoningDisclosureBlock(
+                    text: backendStore.streamingThinking,
+                    defaultExpanded: false
+                )
             }
 
             if !backendStore.streamingContent.isEmpty {
-                Text(backendStore.streamingContent)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                MarkdownMessageView(markdown: backendStore.streamingContent)
+                    .padding(.leading, 32)
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.vertical, 8)
     }
 
-    private var subagentLanePanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    // MARK: - Subagents Drawer
+
+    private var subagentLaneDrawer: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
-                showSubagents.toggle()
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showSubagents.toggle()
+                }
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: showSubagents ? "chevron.down" : "chevron.right")
-                    Label("Specialist Subagents (\(backendStore.subagentRuns.count))", systemImage: "cpu")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 11, weight: .semibold))
+                    TriforceEmblem(size: 12, color: theme.accent)
+                    Text("Specialist Subagent Lanes (\(backendStore.subagentRuns.count))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
                     Spacer()
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
 
             if showSubagents {
                 ScrollView(.horizontal, showsIndicators: true) {
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(backendStore.subagentRuns) { run in
-                            SubagentRunCard(run: run)
+                            SubagentLaneCard(run: run)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
                 }
-                .frame(maxHeight: 190)
+                .frame(maxHeight: 200)
             }
         }
-        .background(.secondary.opacity(0.05))
+        .background(theme.sidebar)
+        .overlay(alignment: .top) {
+            Rectangle().fill(theme.border).frame(height: 1)
+        }
     }
 
-    private var composerPanel: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(modes, id: \.self) { m in
-                        Button(m) {
-                            Task { try? await backendStore.switchMode(m) }
-                        }
-                    }
-                } label: {
-                    Label("Mode: \(backendStore.config?.mode ?? "auto")", systemImage: "slider.horizontal.3")
-                        .font(.caption)
-                }
-                .menuStyle(.borderlessButton)
+    // MARK: - Floating Composer
 
-                if let cfg = backendStore.config, !cfg.models.isEmpty {
-                    Menu {
-                        Button("Auto (Active)") { modelOverride = "" }
-                        Divider()
-                        ForEach(cfg.models) { m in
-                            Button("\(m.name) (\(m.role))") {
-                                modelOverride = m.name
-                                if cfg.backend == "studio" {
-                                    Task { try? await backendStore.switchModel(m.name) }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(
-                            modelOverride.isEmpty ? "Model: \(cfg.activeModel)" : "Override: \(modelOverride)",
-                            systemImage: "sparkles"
-                        )
-                        .font(.caption)
-                    }
-                    .menuStyle(.borderlessButton)
-                }
-
-                Menu {
-                    ForEach(ZeldaWorkflows.presets) { preset in
-                        Button(preset.title) {
-                            input = preset.prompt
-                        }
-                    }
-                } label: {
-                    Label("Presets", systemImage: "book")
-                        .font(.caption)
-                }
-                .menuStyle(.borderlessButton)
-
-                Spacer()
-
-                Button("New Chat") {
-                    Task { try? await backendStore.newSession() }
-                }
-                .controlSize(.small)
-                .buttonStyle(.borderless)
-            }
-
-            HStack(alignment: .bottom, spacing: 8) {
-                TextEditor(text: $input)
-                    .font(.body)
-                    .frame(minHeight: 54, maxHeight: 120)
-                    .padding(6)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                    )
-
-                VStack(spacing: 6) {
-                    if backendStore.isStreaming {
-                        Button("Stop") {
-                            Task { try? await backendStore.cancelStream() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                    } else {
-                        Button("Send") {
+    private var composerDock: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                ComposerTextView(
+                    text: $input,
+                    placeholder: isConnected
+                        ? "Ask Oracle anything or type /status, /models, /route..."
+                        : "Connect a harness in the sidebar to begin...",
+                    isEnabled: true,
+                    onSubmit: {
+                        if isConnected && !backendStore.isStreaming {
                             Task { await sendChat() }
                         }
-                        .buttonStyle(.borderedProminent)
+                    }
+                )
+
+                HStack(spacing: 8) {
+                    modeMenuPill
+                    if let cfg = backendStore.config, !cfg.models.isEmpty {
+                        modelMenuPill(cfg: cfg)
+                    }
+                    presetsMenuPill
+
+                    Spacer()
+
+                    Text("Return send · Shift+Return newline")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.textMuted)
+
+                    if backendStore.isStreaming {
+                        Button {
+                            Task { try? await backendStore.cancelStream() }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .frame(width: 28, height: 28)
+                                .background(theme.danger, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Stop Generation")
+                    } else {
+                        let canSend = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isConnected
+                        Button {
+                            Task { await sendChat() }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(canSend ? Color.black : theme.textMuted)
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    canSend ? theme.primary : Color.white.opacity(0.08),
+                                    in: Circle()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(
-                            input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || (backendStore.connectionState != "ready" && backendStore.connectionState != "connected")
-                        )
+                        .help("Send Message (Return or ⌘Return)")
                     }
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .background(theme.composerBackground, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(isConnected ? theme.borderStrong : theme.border, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.32), radius: 14, y: 4)
+            .frame(maxWidth: 820)
         }
-        .padding(12)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity)
+        .background(theme.canvas)
+    }
+
+    private var modeMenuPill: some View {
+        Menu {
+            ForEach(modes, id: \.self) { m in
+                Button(m) {
+                    Task { try? await backendStore.switchMode(m) }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "slider.horizontal.3")
+                Text(backendStore.config?.mode ?? "orchestrator")
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(theme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private func modelMenuPill(cfg: ZRAppConfig) -> some View {
+        Menu {
+            Button("Auto (\(cfg.activeModel))") { modelOverride = "" }
+            Divider()
+            ForEach(cfg.models) { m in
+                Button("\(m.name) — \(m.role)") {
+                    modelOverride = m.name
+                    if cfg.backend == "studio" {
+                        Task { try? await backendStore.switchModel(m.name) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                Text(modelOverride.isEmpty ? cfg.activeModel : modelOverride)
+                    .lineLimit(1)
+            }
+            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(theme.tint(forModel: modelOverride.isEmpty ? cfg.activeModel : modelOverride))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var presetsMenuPill: some View {
+        Menu {
+            ForEach(ZeldaWorkflows.presets) { preset in
+                Button(preset.title) {
+                    input = preset.prompt
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "book.closed")
+                Text("Presets")
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(theme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private func errorBanner(_ err: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(theme.danger)
+            Text(err)
+                .font(.caption)
+                .foregroundStyle(theme.textPrimary)
+                .textSelection(.enabled)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(theme.danger.opacity(0.14))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.danger.opacity(0.3)).frame(height: 1)
+        }
     }
 
     private func sendChat() async {
@@ -282,163 +498,305 @@ struct ChatWorkspaceView: View {
     }
 }
 
-private struct MessageCardView: View {
+// MARK: - Timeline Message Row
+
+private struct TimelineMessageRow: View {
     let message: ZRMessage
-    @State private var showThinking = false
+    let onResend: (String) -> Void
+
+    @Environment(\.studioTheme) private var theme
+    @State private var isHovering = false
+    @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Group {
+            switch message.role {
+            case "user":
+                userBubble
+            case "system":
+                systemNotice
+            case "tool":
+                toolCard
+            default:
+                assistantTurn
+            }
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+    }
+
+    private var userBubble: some View {
+        HStack {
+            Spacer(minLength: 80)
+            VStack(alignment: .trailing, spacing: 6) {
+                Text(message.content)
+                    .font(.system(size: 13.5))
+                    .lineSpacing(3.5)
+                    .foregroundStyle(theme.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(theme.userBubble, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(theme.primary.opacity(0.28), lineWidth: 1)
+                    )
+
+                if isHovering {
+                    HStack(spacing: 8) {
+                        Button("Re-edit") { onResend(message.content) }
+                        Button(copied ? "Copied" : "Copy") { copyContent() }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.textMuted)
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: 620, alignment: .trailing)
+        }
+    }
+
+    private var assistantTurn: some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(message.role.uppercased())
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(roleColor)
-                if let model = message.model, !model.isEmpty {
-                    Text(model)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                let modelTint = theme.tint(forModel: message.model ?? "")
+                ZStack {
+                    Circle()
+                        .fill(modelTint.opacity(0.16))
+                        .frame(width: 24, height: 24)
+                    TriforceEmblem(size: 11, color: modelTint)
                 }
-                if let tool = message.toolName, !tool.isEmpty {
-                    Text("· \(tool)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.blue)
-                }
+                Text(message.model ?? "Assistant")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
                 if let ms = message.durationMs {
                     Text(String(format: "%.2fs", Double(ms) / 1000.0))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(theme.textMuted)
                 }
                 Spacer()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message.content, forType: .string)
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption2)
+                if isHovering {
+                    Button {
+                        copyContent()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            Text(copied ? "Copied" : "Copy")
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(copied ? theme.success : theme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(theme.surface, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
             }
 
             if let thinking = message.thinking, !thinking.isEmpty {
-                DisclosureGroup("Thinking (\(thinking.count) chars)", isExpanded: $showThinking) {
-                    Text(thinking)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.caption.weight(.medium))
-            }
-
-            if let args = message.toolArguments, !args.isEmpty {
-                Text(args)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(4)
-                    .textSelection(.enabled)
+                ReasoningDisclosureBlock(text: thinking, defaultExpanded: false)
+                    .padding(.leading, 32)
             }
 
             if !message.content.isEmpty {
-                Text(message.content)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                MarkdownMessageView(markdown: message.content)
+                    .padding(.leading, 32)
             }
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.vertical, 4)
     }
 
-    private var roleColor: Color {
-        switch message.role {
-        case "user": return .accentColor
-        case "assistant": return .green
-        case "tool": return .blue
-        default: return .orange
+    private var toolCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.navi)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(message.toolName ?? "Tool")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.textPrimary)
+                    if let srv = message.toolServer, !srv.isEmpty {
+                        StudioBadge(text: srv, color: theme.navi)
+                    }
+                }
+                if let args = message.toolArguments, !args.isEmpty {
+                    Text(args)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+                if !message.content.isEmpty {
+                    Text(message.content)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(theme.textMuted)
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer()
         }
+        .padding(10)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
     }
 
-    private var cardBackground: Color {
-        switch message.role {
-        case "user": return Color.accentColor.opacity(0.09)
-        case "tool": return Color.blue.opacity(0.06)
-        case "system": return Color.orange.opacity(0.07)
-        default: return Color.secondary.opacity(0.10)
+    private var systemNotice: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.warning)
+            Text(message.content)
+                .font(.system(size: 12))
+                .foregroundStyle(theme.textSecondary)
+                .textSelection(.enabled)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(theme.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.warning.opacity(0.22), lineWidth: 1))
+    }
+
+    private func copyContent() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message.content, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            copied = false
         }
     }
 }
 
-private struct SubagentRunCard: View {
+private struct ReasoningDisclosureBlock: View {
+    let text: String
+    @State private var expanded: Bool
+
+    @Environment(\.studioTheme) private var theme
+
+    init(text: String, defaultExpanded: Bool) {
+        self.text = text
+        _expanded = State(initialValue: defaultExpanded)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 11))
+                    Text("Thinking (\(text.count) chars)")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Spacer()
+                }
+                .foregroundStyle(theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(theme.veran.opacity(0.65))
+                        .frame(width: 2.5)
+                    Text(text)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .lineSpacing(3)
+                        .foregroundStyle(theme.textSecondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 6)
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+private struct SubagentLaneCard: View {
     let run: ZRSubagentRun
+    @Environment(\.studioTheme) private var theme
     @State private var showThinking = false
 
     var body: some View {
+        let tint = theme.tint(forModel: run.name)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 if !run.isDone {
                     ProgressView().controlSize(.mini)
                 } else if run.error != nil {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(theme.danger)
                 } else {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.success)
                 }
                 Text(run.name)
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(tint)
                 Spacer()
-                Text("d\(run.depth)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                StudioBadge(text: "d\(run.depth)", color: tint)
             }
 
             Text(run.model)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(theme.textMuted)
 
             if let tool = run.activeToolName, !tool.isEmpty {
                 Text("Running: \(tool)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.blue)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(theme.navi)
             }
 
             if !run.thinking.isEmpty {
-                DisclosureGroup("Thinking (\(run.thinking.count)c)", isExpanded: $showThinking) {
+                DisclosureGroup("Reasoning (\(run.thinking.count)c)", isExpanded: $showThinking) {
                     ScrollView {
                         Text(run.thinking)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.textSecondary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: 64)
+                    .frame(maxHeight: 60)
                 }
-                .font(.caption2)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(theme.textSecondary)
             }
 
             if !run.content.isEmpty {
                 ScrollView {
                     Text(run.content)
-                        .font(.caption)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(theme.textPrimary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 80)
+                .frame(maxHeight: 74)
             }
 
             HStack {
-                Text("tools: \(run.toolCalls)")
+                Text("\(run.toolCalls) tools")
                 Spacer()
                 Text("\(run.completionTokens) tok")
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .font(.system(size: 10.5, design: .monospaced))
+            .foregroundStyle(theme.textMuted)
         }
-        .padding(9)
+        .padding(10)
         .frame(width: 280, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(tint.opacity(0.32), lineWidth: 1)
         )
     }
 }

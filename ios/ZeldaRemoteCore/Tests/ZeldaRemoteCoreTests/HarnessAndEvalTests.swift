@@ -129,7 +129,11 @@ final class HarnessAndEvalTests: XCTestCase {
             "delegation_routing": {"passed": 4, "total": 4},
             "receipt_synthesis_grounding": {"passed": 4, "total": 4}
           },
-          "timing": {"completion_tokens": 8573, "wall_s": 48.25, "mean_tok_s": 177.68}
+          "timing": {"completion_tokens": 8573, "wall_s": 48.25, "mean_tok_s": 177.68},
+          "results": [
+            {"task_id": "coord-route-65816-hook", "pillar": "delegation_routing", "passed": true, "duration_s": 1.8},
+            {"task_id": "coord-audit-drift", "pillar": "contradiction_drift_audit", "passed": false, "duration_s": 2.4, "failed_checks": ["forbid_regex matched LakeSnes"]}
+          ]
         }
         """.utf8)
         let coordRec = EvalRunRecord.parseReportJSON(
@@ -148,6 +152,10 @@ final class HarnessAndEvalTests: XCTestCase {
         XCTAssertEqual(coordRec.passRate, 0.75, accuracy: 0.001)
         XCTAssertEqual(coordRec.meanTokPerSec ?? 0.0, 177.68, accuracy: 0.01)
         XCTAssertEqual(coordRec.categories.count, 2)
+        XCTAssertEqual(coordRec.taskRows.count, 2)
+        XCTAssertTrue(coordRec.taskRows[0].passed)
+        XCTAssertFalse(coordRec.taskRows[1].passed)
+        XCTAssertEqual(coordRec.taskRows[1].failureReason, "forbid_regex matched LakeSnes")
 
         let offlineJSON = Data("""
         {

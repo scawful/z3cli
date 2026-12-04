@@ -3,113 +3,192 @@ import ZeldaRemoteCore
 
 struct InspectorPaneView: View {
     @ObservedObject var backendStore: BackendStore
+    @ObservedObject var localServer: LocalQwenServerManager
+
+    @Environment(\.studioTheme) private var theme
+
+    private var isConnected: Bool {
+        backendStore.connectionState == "ready" || backendStore.connectionState == "connected"
+    }
 
     var body: some View {
-        List {
-            if let profile = backendStore.activeProfile {
-                Section("Active Harness") {
-                    LabeledContent("Profile", value: profile.name)
-                    LabeledContent("Transport", value: profile.kind.displayName)
-                    if !profile.endpointURL.isEmpty {
-                        LabeledContent("Endpoint", value: profile.endpointURL)
-                    }
-                    if !profile.modelName.isEmpty {
-                        LabeledContent("Target Model", value: profile.modelName)
-                    }
-                }
-            }
-
-            if let cfg = backendStore.config {
-                Section("Runtime State") {
-                    LabeledContent("Backend", value: cfg.backend)
-                    LabeledContent("Active Model", value: cfg.activeModel)
-                    LabeledContent("Mode", value: cfg.mode)
-                    if let orch = cfg.orchestratorModel, !orch.isEmpty {
-                        LabeledContent("Orchestrator", value: orch)
-                    }
-                    if let node = cfg.llamacppNode, !node.isEmpty {
-                        LabeledContent("llama.cpp Node", value: node)
-                    }
-                    LabeledContent("Workspace", value: cfg.workspace)
-                    LabeledContent("ROM", value: cfg.romPath)
-                }
-
-                Section("Telemetry") {
-                    LabeledContent("Prompt Tokens", value: "\(backendStore.promptTokens)")
-                    LabeledContent("Completion Tokens", value: "\(backendStore.completionTokens)")
-                    if let tokS = backendStore.lastTurnTokensPerSec {
-                        LabeledContent("Last Turn Speed", value: String(format: "%.1f tok/s", tokS))
-                    }
-                    if let ms = backendStore.lastTurnDurationMs {
-                        LabeledContent("Last Turn Wall", value: String(format: "%.2fs", Double(ms) / 1000.0))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                inspectorCard(title: "M5 Local Server (:8080)") {
+                    row("State", value: localServer.state.label)
+                    row("Alias", value: localServer.modelAlias, mono: true)
+                    if !localServer.lastLogLine.isEmpty {
+                        Text(localServer.lastLogLine)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.textMuted)
+                            .lineLimit(2)
                     }
                 }
 
-                Section("MCP & Tools (\(cfg.toolCount))") {
-                    LabeledContent("Tools Enabled", value: cfg.toolsEnabled ? "Yes" : "No")
-                    LabeledContent("Write Tools", value: (cfg.toolsWrite ?? false) ? "Yes" : "Read-only")
-                    if cfg.servers.isEmpty {
-                        Text("No MCP servers connected")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(cfg.servers, id: \.self) { srv in
-                            Label(srv, systemImage: "server.rack")
-                                .font(.caption.monospaced())
+                if let profile = backendStore.activeProfile {
+                    inspectorCard(title: "Active Harness") {
+                        row("Profile", value: profile.name)
+                        row("Transport", value: profile.kind.displayName)
+                        if !profile.endpointURL.isEmpty {
+                            row("Endpoint", value: profile.endpointURL, mono: true)
+                        }
+                        if !profile.modelName.isEmpty {
+                            row("Target Model", value: profile.modelName, mono: true)
                         }
                     }
                 }
 
-                if !cfg.warnings.isEmpty {
-                    Section("Warnings") {
-                        ForEach(cfg.warnings, id: \.self) { warn in
-                            Text(warn)
+                if let cfg = backendStore.config {
+                    inspectorCard(title: "Runtime Environment") {
+                        row("Backend", value: cfg.backend, mono: true)
+                        row("Active Model", value: cfg.activeModel, mono: true)
+                        row("Mode", value: cfg.mode)
+                        if let orch = cfg.orchestratorModel, !orch.isEmpty {
+                            row("Orchestrator", value: orch, mono: true)
+                        }
+                        if let node = cfg.llamacppNode, !node.isEmpty {
+                            row("llama.cpp Node", value: node, mono: true)
+                        }
+                        if !cfg.workspace.isEmpty {
+                            row("Workspace", value: shortenHome(cfg.workspace), mono: true)
+                        }
+                        if !cfg.romPath.isEmpty {
+                            row("ROM", value: shortenHome(cfg.romPath), mono: true)
+                        }
+                    }
+
+                    inspectorCard(title: "Turn Telemetry") {
+                        row("Prompt Tokens", value: "\(backendStore.promptTokens)", mono: true)
+                        row("Completion Tokens", value: "\(backendStore.completionTokens)", mono: true)
+                        if let tokS = backendStore.lastTurnTokensPerSec {
+                            row("Speed", value: String(format: "%.1f tok/s", tokS), mono: true)
+                        }
+                        if let ms = backendStore.lastTurnDurationMs {
+                            row("Wall Time", value: String(format: "%.2fs", Double(ms) / 1000.0), mono: true)
+                        }
+                    }
+
+                    inspectorCard(title: "MCP Servers (\(cfg.toolCount) Tools)") {
+                        row("Tools", value: cfg.toolsEnabled ? "Enabled" : "Disabled")
+                        row("Writes", value: (cfg.toolsWrite ?? false) ? "Allowed" : "Read-Only")
+                        if cfg.servers.isEmpty {
+                            Text("No MCP servers connected")
                                 .font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(theme.textMuted)
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(cfg.servers, id: \.self) { srv in
+                                    HStack(spacing: 6) {
+                                        Circle().fill(theme.farore).frame(width: 6, height: 6)
+                                        Text(srv)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(theme.textPrimary)
+                                    }
+                                }
+                            }
+                            .padding(.top, 2)
                         }
                     }
-                }
-            } else {
-                Section("Runtime") {
-                    Text("Connect a harness to inspect workspace, ROM, MCP servers, and token telemetry.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
 
-            if !backendStore.toolEvents.isEmpty {
-                Section("Recent Tools (\(backendStore.toolEvents.count))") {
-                    ForEach(backendStore.toolEvents.suffix(8).reversed()) { ev in
-                        VStack(alignment: .leading, spacing: 2) {
+                    if !cfg.warnings.isEmpty {
+                        inspectorCard(title: "Startup Warnings") {
+                            ForEach(cfg.warnings, id: \.self) { warn in
+                                Text(warn)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(theme.warning)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                } else {
+                    inspectorCard(title: "Runtime Environment") {
+                        Text("Connect any harness profile from the sidebar to inspect ROM paths, MCP servers, and token speed.")
+                            .font(.caption)
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                }
+
+                if !backendStore.toolEvents.isEmpty {
+                    inspectorCard(title: "Recent Tool Calls (\(backendStore.toolEvents.count))") {
+                        ForEach(backendStore.toolEvents.suffix(6).reversed()) { ev in
                             HStack {
                                 Text(ev.name)
-                                    .font(.caption.monospaced().weight(.semibold))
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(theme.textPrimary)
                                 Spacer()
-                                Text(ev.finishedAt == nil ? "running" : "done")
-                                    .font(.caption2)
-                                    .foregroundStyle(ev.finishedAt == nil ? .blue : .green)
-                            }
-                            if !ev.server.isEmpty {
-                                Text(ev.server)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                StudioBadge(
+                                    text: ev.finishedAt == nil ? "running" : "ok",
+                                    color: ev.finishedAt == nil ? theme.navi : theme.success
+                                )
                             }
                         }
                     }
                 }
-            }
 
-            Section("Actions") {
-                Button("Refresh /status") {
-                    Task { _ = try? await backendStore.fetchStatusRPC() }
-                }
-                .disabled(backendStore.connectionState != "ready" && backendStore.connectionState != "connected")
+                HStack(spacing: 8) {
+                    Button {
+                        Task { _ = try? await backendStore.fetchStatusRPC() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!isConnected)
 
-                Button("Reset Session") {
-                    Task { try? await backendStore.newSession() }
+                    Button {
+                        Task { try? await backendStore.newSession() }
+                    } label: {
+                        Label("Reset", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!isConnected)
                 }
-                .disabled(backendStore.connectionState != "ready" && backendStore.connectionState != "connected")
             }
+            .padding(14)
         }
+        .background(theme.sidebar)
+    }
+
+    private func inspectorCard<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(theme.textMuted)
+            VStack(alignment: .leading, spacing: 6) {
+                content()
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
+        }
+    }
+
+    private func row(_ label: String, value: String, mono: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(theme.textSecondary)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(mono ? .system(size: 11.5, design: .monospaced) : .system(size: 11.5, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func shortenHome(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
     }
 }

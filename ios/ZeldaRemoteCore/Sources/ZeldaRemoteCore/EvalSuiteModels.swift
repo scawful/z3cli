@@ -85,6 +85,61 @@ public struct EvalCategoryScore: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct EvalTaskRow: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let category: String
+    public let passed: Bool
+    public let durationSeconds: Double?
+    public let failureReason: String?
+
+    public init(
+        id: String,
+        category: String,
+        passed: Bool,
+        durationSeconds: Double? = nil,
+        failureReason: String? = nil
+    ) {
+        self.id = id
+        self.category = category
+        self.passed = passed
+        self.durationSeconds = durationSeconds
+        self.failureReason = failureReason
+    }
+}
+
+public func probeEndpointHealth(urlString: String) async -> (ok: Bool, detail: String) {
+    var trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmed.hasSuffix("/") { trimmed.removeLast() }
+    if trimmed.hasSuffix("/v1") { trimmed = String(trimmed.dropLast(3)) }
+    while trimmed.hasSuffix("/") { trimmed.removeLast() }
+    guard !trimmed.isEmpty, let healthURL = URL(string: "\(trimmed)/health") else {
+        return (false, "Invalid endpoint URL")
+    }
+
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.timeoutIntervalForRequest = 2.5
+    cfg.timeoutIntervalForResource = 2.5
+    let session = URLSession(configuration: cfg)
+    defer { session.invalidateAndCancel() }
+
+    if let (_, response) = try? await session.data(from: healthURL),
+       let http = response as? HTTPURLResponse,
+       (200 ..< 300).contains(http.statusCode)
+    {
+        return (true, "Healthy (\(trimmed))")
+    }
+
+    if let modelsURL = URL(string: "\(trimmed)/v1/models"),
+       let (_, response) = try? await session.data(from: modelsURL),
+       let http = response as? HTTPURLResponse,
+       (200 ..< 300).contains(http.statusCode)
+    {
+        return (true, "Models API ready (\(trimmed))")
+    }
+
+    return (false, "Unreachable at \(trimmed)")
+}
+
 public struct EvalRunRecord: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public let suiteId: String
@@ -100,6 +155,7 @@ public struct EvalRunRecord: Codable, Identifiable, Equatable, Sendable {
     public let wallSeconds: Double
     public let exitCode: Int32
     public let categories: [EvalCategoryScore]
+    public let taskRows: [EvalTaskRow]
     public let reportPath: String
     public let startedAt: Date
 
@@ -118,6 +174,7 @@ public struct EvalRunRecord: Codable, Identifiable, Equatable, Sendable {
         wallSeconds: Double,
         exitCode: Int32,
         categories: [EvalCategoryScore],
+        taskRows: [EvalTaskRow] = [],
         reportPath: String,
         startedAt: Date
     ) {
@@ -135,8 +192,36 @@ public struct EvalRunRecord: Codable, Identifiable, Equatable, Sendable {
         self.wallSeconds = wallSeconds
         self.exitCode = exitCode
         self.categories = categories
+        self.taskRows = taskRows
         self.reportPath = reportPath
         self.startedAt = startedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, suiteId, suiteName, harnessName, endpointURL, modelName, dryRun
+        case passed, total, passRate, meanTokPerSec, wallSeconds, exitCode
+        case categories, taskRows, reportPath, startedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        suiteId = try c.decode(String.self, forKey: .suiteId)
+        suiteName = try c.decode(String.self, forKey: .suiteName)
+        harnessName = try c.decode(String.self, forKey: .harnessName)
+        endpointURL = try c.decode(String.self, forKey: .endpointURL)
+        modelName = try c.decode(String.self, forKey: .modelName)
+        dryRun = try c.decode(Bool.self, forKey: .dryRun)
+        passed = try c.decode(Int.self, forKey: .passed)
+        total = try c.decode(Int.self, forKey: .total)
+        passRate = try c.decode(Double.self, forKey: .passRate)
+        meanTokPerSec = try c.decodeIfPresent(Double.self, forKey: .meanTokPerSec)
+        wallSeconds = try c.decode(Double.self, forKey: .wallSeconds)
+        exitCode = try c.decode(Int32.self, forKey: .exitCode)
+        categories = try c.decodeIfPresent([EvalCategoryScore].self, forKey: .categories) ?? []
+        taskRows = try c.decodeIfPresent([EvalTaskRow].self, forKey: .taskRows) ?? []
+        reportPath = try c.decode(String.self, forKey: .reportPath)
+        startedAt = try c.decode(Date.self, forKey: .startedAt)
     }
 
     public static func parseReportJSON(
@@ -208,6 +293,37 @@ public struct EvalRunRecord: Codable, Identifiable, Equatable, Sendable {
             }
         }
 
+        let rawResults = (payload["results"] as? [[String: Any]]) ?? []
+        var taskRows: [EvalTaskRow] = []
+        for (idx, row) in rawResults.enumerated() {
+            let rowId = (row["task_id"] as? String)
+                ?? (row["id"] as? String)
+                ?? "task-\(idx + 1)"
+            let category = (row["pillar"] as? String)
+                ?? (row["category"] as? String)
+                ?? (row["kind"] as? String)
+                ?? "general"
+            let rowPassed = (row["passed"] as? Bool)
+                ?? (row["passed"] as? NSNumber)?.boolValue
+                ?? false
+            let duration = doubleValue(row["duration_s"])
+            let errorStr = (row["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let failedChecks = (row["failed_checks"] as? [String])?.joined(separator: "; ")
+            let detailStr = (row["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = [errorStr, failedChecks, detailStr]
+                .compactMap { $0 }
+                .first { !$0.isEmpty }
+            taskRows.append(
+                EvalTaskRow(
+                    id: rowId,
+                    category: category,
+                    passed: rowPassed,
+                    durationSeconds: duration,
+                    failureReason: rowPassed ? nil : reason
+                )
+            )
+        }
+
         return EvalRunRecord(
             suiteId: suite.id,
             suiteName: suite.name,
@@ -222,6 +338,7 @@ public struct EvalRunRecord: Codable, Identifiable, Equatable, Sendable {
             wallSeconds: wallSeconds,
             exitCode: exitCode,
             categories: categories,
+            taskRows: taskRows,
             reportPath: reportPath,
             startedAt: startedAt
         )
