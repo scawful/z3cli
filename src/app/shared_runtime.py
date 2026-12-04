@@ -37,6 +37,7 @@ from core.config import (
     z3ui_model_sort_key,
 )
 from core.engine import ChatEngine
+from core.permission_modes import normalize_permission_mode
 from core.provider import CompletionRequest, create_provider
 from protocol.lmstudio import (
     available_model_lookup,
@@ -674,6 +675,12 @@ def session_metrics_patch(state: Any) -> dict[str, Any]:
         payload["cache_read_tokens"] = state.cache_read_tokens
     if hasattr(state, "orchestrator_model"):
         payload["orchestrator_model"] = state.orchestrator_model
+    if hasattr(state, "permission_mode"):
+        payload["permission_mode"] = state.permission_mode
+    usage = getattr(state, "usage", None)
+    if usage is not None:
+        payload["token_budget"] = int(usage.budget_tokens or 0)
+        payload["usage_by_model"] = usage.to_state()
     if hasattr(state, "lsp_context_mode"):
         payload["lsp_context_mode"] = state_lsp_context_mode(state)
     if hasattr(state, "cancel_count"):
@@ -813,6 +820,20 @@ def restore_runtime_state(state: Any, meta: dict[str, Any]) -> list[str]:
             ensure_server(state.host, state.port)
     if meta.get("workspace"):
         state.workspace = Path(str(meta["workspace"])).expanduser().resolve()
+    if "permission_mode" in meta and hasattr(state, "permission_mode"):
+        # Unknown or legacy values keep the current mode rather than failing the resume.
+        restored_mode = normalize_permission_mode(meta["permission_mode"])
+        if restored_mode is not None:
+            state.permission_mode = restored_mode
+    usage = getattr(state, "usage", None)
+    if usage is not None:
+        if "token_budget" in meta:
+            try:
+                usage.budget_tokens = max(0, int(meta["token_budget"] or 0))
+            except (TypeError, ValueError):
+                warnings.append("Ignored invalid token budget in session")
+        if "usage_by_model" in meta:
+            usage.load_state(meta["usage_by_model"])
     if "rom_path" in meta:
         rom_value = str(meta["rom_path"])
         state.rom_path = Path(rom_value).expanduser().resolve() if rom_value else None

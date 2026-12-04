@@ -249,3 +249,66 @@ def summarize(outcomes: list[TaskOutcome], *, wall_s: float, model: str) -> dict
         },
         "results": [outcome.to_row() for outcome in outcomes],
     }
+
+
+REPORT_SCHEMA = "z3cli.outcome_eval.v1"
+
+
+def _report_side(report: dict[str, Any]) -> dict[str, Any]:
+    tokens = report.get("tokens", {}) or {}
+    tool_calls = report.get("tool_calls", {}) or {}
+    passed = int(report.get("passed", 0))
+    total_tokens = int(tokens.get("total", 0))
+    return {
+        "model": str(report.get("model", "")),
+        "passed": passed,
+        "total": int(report.get("total", 0)),
+        "pass_at_1": float(report.get("pass_at_1", 0.0)),
+        "tokens_total": total_tokens,
+        # Cost per solved task: the number that decides whether a frontier planner pays for itself.
+        "tokens_per_pass": round(total_tokens / passed, 1) if passed else None,
+        "tool_calls_total": int(tool_calls.get("total", 0)),
+        "wall_s": float((report.get("timing", {}) or {}).get("wall_s", 0.0)),
+    }
+
+
+def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Compare two outcome reports task by task (e.g. frontier planner vs local-only).
+
+    Each task is classified as ``same``, ``improved``, ``regressed``, or present on
+    one side only, so a comparison that silently drops tasks cannot look like a win.
+    """
+    for label, report in (("baseline", baseline), ("candidate", candidate)):
+        if report.get("schema") != REPORT_SCHEMA:
+            raise ValueError(f"{label} report has schema {report.get('schema')!r}, expected {REPORT_SCHEMA!r}")
+    base_rows = {row["task_id"]: row for row in baseline.get("results", [])}
+    cand_rows = {row["task_id"]: row for row in candidate.get("results", [])}
+    tasks: list[dict[str, Any]] = []
+    for task_id in sorted(set(base_rows) | set(cand_rows)):
+        base = base_rows.get(task_id)
+        cand = cand_rows.get(task_id)
+        if base is None or cand is None:
+            change = "only_candidate" if base is None else "only_baseline"
+        elif bool(base["passed"]) == bool(cand["passed"]):
+            change = "same"
+        else:
+            change = "improved" if cand["passed"] else "regressed"
+        tasks.append({
+            "task_id": task_id,
+            "baseline_status": base["status"] if base else "",
+            "candidate_status": cand["status"] if cand else "",
+            "change": change,
+        })
+    base_side = _report_side(baseline)
+    cand_side = _report_side(candidate)
+    return {
+        "schema": "z3cli.outcome_compare.v1",
+        "baseline": base_side,
+        "candidate": cand_side,
+        "pass_at_1_delta": round(cand_side["pass_at_1"] - base_side["pass_at_1"], 4),
+        "tasks": tasks,
+        "counts": {
+            change: sum(1 for task in tasks if task["change"] == change)
+            for change in ("same", "improved", "regressed", "only_baseline", "only_candidate")
+        },
+    }

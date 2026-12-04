@@ -8,6 +8,7 @@ explained and tested. It never picks a model that is not in the registry.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
@@ -51,18 +52,27 @@ class RouteDecision:
         return bool(self.target)
 
 
-def _contains_any(text: str, keywords: Iterable[str]) -> bool:
-    return any(keyword in text for keyword in keywords)
+def _word_start_pattern(keywords: Iterable[str]) -> re.Pattern[str]:
+    """Match keywords at the start of a word, so `rts` hits "rts" but not "parts" or "reports".
+
+    Prefixes still match, so `item` covers "items" and `message` covers "messages".
+    """
+    return re.compile("|".join(rf"(?<![a-z0-9]){re.escape(keyword)}" for keyword in keywords))
+
+
+_PLANNING_RE = _word_start_pattern(PLANNING_KEYWORDS)
+_ASM_RE = _word_start_pattern(ASM_KEYWORDS)
+_DOMAIN_RE = _word_start_pattern(DOMAIN_KEYWORDS)
 
 
 def classify_task(prompt: str) -> str:
     """Return one of planning, asm, domain, or general."""
-    text = f" {prompt.lower()} "
-    if _contains_any(text, PLANNING_KEYWORDS):
+    text = prompt.lower()
+    if _PLANNING_RE.search(text):
         return TASK_PLANNING
-    if _contains_any(text, ASM_KEYWORDS):
+    if _ASM_RE.search(text):
         return TASK_ASM
-    if _contains_any(text, DOMAIN_KEYWORDS):
+    if _DOMAIN_RE.search(text):
         return TASK_DOMAIN
     return TASK_GENERAL
 

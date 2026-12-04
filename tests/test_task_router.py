@@ -33,6 +33,17 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classify_task("patch the hook at $02:8000 with a JSL"), TASK_ASM)
         self.assertEqual(classify_task("move the chest in dungeon 3 room 12"), TASK_DOMAIN)
 
+    def test_substrings_inside_other_words_do_not_route(self) -> None:
+        # "rts" sits inside "parts", "starts", and "reports".
+        self.assertEqual(classify_task("list the parts we have"), TASK_GENERAL)
+        self.assertEqual(classify_task("when does the game starts"), TASK_GENERAL)
+        self.assertEqual(classify_task("summarize the reports"), TASK_PLANNING)
+
+    def test_plural_and_prefix_forms_still_route(self) -> None:
+        self.assertEqual(classify_task("move the items in room 4"), TASK_DOMAIN)
+        self.assertEqual(classify_task("fix the messages in dialogue"), TASK_DOMAIN)
+        self.assertEqual(classify_task("patch the NMI hooks"), TASK_ASM)
+
     def test_everything_else_is_general(self) -> None:
         self.assertEqual(classify_task("what time is it"), TASK_GENERAL)
 

@@ -3117,6 +3117,9 @@ async def handle_command(state: ServeState, req_id: int, params: dict) -> None:
             "subagents": loaded.subagents,
             "warnings": restore_warnings,
             "thinking_stripped": strip_thinking,
+            # Clients refresh the mode pill and budget meter from these after a resume.
+            "permission_mode": state.permission_mode,
+            "usage": state.usage.snapshot(),
         })
         return
 

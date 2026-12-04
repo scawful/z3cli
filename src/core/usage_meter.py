@@ -91,6 +91,41 @@ class UsageMeter:
             "level": level,
         }
 
+    def to_state(self) -> dict[str, object]:
+        """Serializable form persisted in session state updates for resume."""
+        return {
+            model: {
+                "prompt_tokens": item.prompt_tokens,
+                "completion_tokens": item.completion_tokens,
+                "estimated_cost_usd": item.estimated_cost_usd,
+                "priced": item.priced,
+            }
+            for model, item in self.by_model.items()
+        }
+
+    def load_state(self, raw: object) -> None:
+        """Replace per-model totals from a persisted ``to_state`` payload.
+
+        Malformed entries are skipped so one bad record cannot block a resume.
+        """
+        if not isinstance(raw, dict):
+            return
+        restored: dict[str, ModelUsage] = {}
+        for model, values in raw.items():
+            if not isinstance(values, dict):
+                continue
+            try:
+                restored[str(model)] = ModelUsage(
+                    model=str(model),
+                    prompt_tokens=max(0, int(values.get("prompt_tokens", 0))),
+                    completion_tokens=max(0, int(values.get("completion_tokens", 0))),
+                    estimated_cost_usd=max(0.0, float(values.get("estimated_cost_usd", 0.0))),
+                    priced=bool(values.get("priced", False)),
+                )
+            except (TypeError, ValueError):
+                continue
+        self.by_model = restored
+
     def snapshot(self) -> dict[str, object]:
         return {
             "prompt_tokens": self.prompt_tokens,
