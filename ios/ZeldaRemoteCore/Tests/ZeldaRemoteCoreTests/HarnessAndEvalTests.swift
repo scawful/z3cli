@@ -1,0 +1,180 @@
+import XCTest
+@testable import ZeldaRemoteCore
+
+@MainActor
+final class HarnessAndEvalTests: XCTestCase {
+    func testHarnessProfileEndpointNormalizationAndPersistence() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("z3studio_profile_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storageURL = tmpDir.appendingPathComponent("profiles.json")
+
+        let store = HarnessProfileStore(storageURL: storageURL)
+        XCTAssertGreaterThanOrEqual(store.profiles.count, 4)
+
+        let raw = store.profiles.first { $0.kind == .openAICompatibleHTTP }
+        XCTAssertEqual(raw?.normalizedEvalEndpoint, "http://127.0.0.1:8080")
+        XCTAssertEqual(raw?.openAIBaseURLString, "http://127.0.0.1:8080/v1")
+
+        let custom = HarnessProfile(
+            name: "Custom Worktree",
+            kind: .customJSONRPCStdio,
+            executablePath: "/usr/bin/env",
+            arguments: ["python3", "-m", "z3cli", "--serve"],
+            workingDirectory: "/tmp",
+            endpointURL: "http://127.0.0.1:18086/",
+            modelName: "test-model"
+        )
+        XCTAssertEqual(custom.normalizedEvalEndpoint, "http://127.0.0.1:18086")
+        store.upsert(custom)
+
+        let reloaded = HarnessProfileStore(storageURL: storageURL)
+        XCTAssertTrue(reloaded.profiles.contains(where: { $0.name == "Custom Worktree" }))
+    }
+
+    func testOpenAISSELineParsing() {
+        let thinkingLine = #"data: {"id":"1","model":"qwen4","choices":[{"delta":{"reasoning_content":"check $7E"},"finish_reason":null}]}"#
+        let tChunk = OpenAICompatibleHarnessTransport.parseSSELine(thinkingLine)
+        XCTAssertEqual(tChunk?.reasoningDelta, "check $7E")
+        XCTAssertNil(tChunk?.contentDelta)
+        XCTAssertEqual(tChunk?.isDone, false)
+
+        let contentLine = #"data: {"id":"1","choices":[{"delta":{"content":"RTL"},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":12}}"#
+        let cChunk = OpenAICompatibleHarnessTransport.parseSSELine(contentLine)
+        XCTAssertEqual(cChunk?.contentDelta, "RTL")
+        XCTAssertEqual(cChunk?.finishReason, "stop")
+        XCTAssertEqual(cChunk?.promptTokens, 40)
+        XCTAssertEqual(cChunk?.completionTokens, 12)
+
+        let doneChunk = OpenAICompatibleHarnessTransport.parseSSELine("data: [DONE]")
+        XCTAssertEqual(doneChunk?.isDone, true)
+    }
+
+    func testBackendStoreSubagentAndReviewNotifications() {
+        let store = BackendStore()
+
+        store.ingestNotificationForTesting(.notification(method: "ready", params: [
+            "version": "0.2.0",
+            "backend": "llamacpp",
+            "active_model": "qwen4-35b-a3b-mac",
+            "mode": "orchestrator",
+            "workspace": "/Users/scawful/src/hobby/oracle-of-secrets",
+            "rom_path": "/Users/scawful/src/hobby/oracle-of-secrets/Roms/oos168.sfc",
+            "tools_enabled": true,
+            "servers": ["z3dk", "mesen2"],
+            "tool_count": 12,
+            "warnings": [],
+            "models": [],
+            "session_path": "/tmp/session.jsonl",
+        ]))
+        XCTAssertEqual(store.connectionState, "ready")
+        XCTAssertEqual(store.config?.mode, "orchestrator")
+        XCTAssertEqual(store.config?.servers, ["z3dk", "mesen2"])
+
+        store.ingestNotificationForTesting(.notification(method: "subagent/start", params: [
+            "id": "sub-1",
+            "name": "oracle-mythic",
+            "model": "somaria-27b",
+            "provider": "studio",
+            "depth": 1,
+        ]))
+        store.ingestNotificationForTesting(.notification(method: "subagent/thinking", params: [
+            "id": "sub-1",
+            "delta": "checking DBR ",
+        ]))
+        store.ingestNotificationForTesting(.notification(method: "subagent/text", params: [
+            "id": "sub-1",
+            "delta": "Done.",
+        ]))
+        store.ingestNotificationForTesting(.notification(method: "subagent/done", params: [
+            "id": "sub-1",
+            "name": "oracle-mythic",
+            "model": "somaria-27b",
+            "text": "Verified 6/6 vectors.",
+            "prompt_tokens": 120,
+            "completion_tokens": 45,
+            "tool_calls": 2,
+        ]))
+
+        XCTAssertEqual(store.subagentRuns.count, 1)
+        XCTAssertEqual(store.subagentRuns[0].thinking, "checking DBR ")
+        XCTAssertEqual(store.subagentRuns[0].content, "Verified 6/6 vectors.")
+        XCTAssertEqual(store.subagentRuns[0].toolCalls, 2)
+        XCTAssertTrue(store.subagentRuns[0].isDone)
+
+        store.ingestNotificationForTesting(.notification(method: "tool/review_request", params: [
+            "review_id": "rev-42",
+            "name": "write_file",
+            "server": "fs",
+            "summary": "Edit clamp hook",
+            "paths": ["Asm/clamp.asm"],
+            "diff_lines": ["+    REP #$20"],
+            "omitted": 0,
+            "verification_commands": ["asar Asm/clamp.asm"],
+        ]))
+        XCTAssertEqual(store.pendingReview?.reviewId, "rev-42")
+        XCTAssertEqual(store.pendingReview?.paths, ["Asm/clamp.asm"])
+    }
+
+    func testParseEvalReportsAcrossSchemas() throws {
+        let suites = EvalSuiteSpec.builtInSuites()
+
+        let coordJSON = Data("""
+        {
+          "suite": "oracle_coordinator_v1",
+          "model": "qwen4-35b-a3b-q4km",
+          "passed": 12,
+          "total": 16,
+          "by_pillar": {
+            "delegation_routing": {"passed": 4, "total": 4},
+            "receipt_synthesis_grounding": {"passed": 4, "total": 4}
+          },
+          "timing": {"completion_tokens": 8573, "wall_s": 48.25, "mean_tok_s": 177.68}
+        }
+        """.utf8)
+        let coordRec = EvalRunRecord.parseReportJSON(
+            coordJSON,
+            suite: suites[1],
+            harnessName: "Raw llama.cpp",
+            endpointURL: "http://127.0.0.1:8080",
+            modelName: "qwen4",
+            dryRun: false,
+            exitCode: 0,
+            fallbackWallSeconds: 50.0,
+            reportPath: "/tmp/coord.json"
+        )
+        XCTAssertEqual(coordRec.passed, 12)
+        XCTAssertEqual(coordRec.total, 16)
+        XCTAssertEqual(coordRec.passRate, 0.75, accuracy: 0.001)
+        XCTAssertEqual(coordRec.meanTokPerSec ?? 0.0, 177.68, accuracy: 0.01)
+        XCTAssertEqual(coordRec.categories.count, 2)
+
+        let offlineJSON = Data("""
+        {
+          "offline": {
+            "passed": 18,
+            "total": 18,
+            "pass_rate": 1.0,
+            "categories": {
+              "afs_skills_bridge": {"passed": 4, "total": 4}
+            }
+          }
+        }
+        """.utf8)
+        let offlineRec = EvalRunRecord.parseReportJSON(
+            offlineJSON,
+            suite: suites[0],
+            harnessName: "z3cli",
+            endpointURL: "offline",
+            modelName: "z3cli-offline",
+            dryRun: false,
+            exitCode: 0,
+            fallbackWallSeconds: 2.1,
+            reportPath: "/tmp/offline.json"
+        )
+        XCTAssertEqual(offlineRec.passed, 18)
+        XCTAssertEqual(offlineRec.total, 18)
+        XCTAssertEqual(offlineRec.passRate, 1.0, accuracy: 0.001)
+        XCTAssertEqual(offlineRec.categories.first?.name, "afs_skills_bridge")
+    }
+}

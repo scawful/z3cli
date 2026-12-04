@@ -11,6 +11,7 @@ public final class BackendClient {
     private var lineBuffer = ""
 
     public var onNotification: ((ParsedRPC) -> Void)?
+    public var onDisconnect: ((String?) -> Void)?
 
     public init() {}
 
@@ -59,6 +60,14 @@ public final class BackendClient {
                     break
                 }
             } catch {
+                if !Task.isCancelled && webSocket != nil {
+                    webSocket = nil
+                    for (_, cont) in pending {
+                        cont.resume(throwing: BackendClientError.disconnected)
+                    }
+                    pending.removeAll()
+                    onDisconnect?(error.localizedDescription)
+                }
                 break
             }
         }

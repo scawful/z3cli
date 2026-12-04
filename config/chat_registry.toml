@@ -552,6 +552,13 @@ model = "oracle-reasoner-27b"
 description = "vLLM Qwen3.6-27B FP8 endpoint for delegated Oracle reasoning and strategy review."
 lean_prompt = true
 
+[[llamacpp_nodes]]
+name = "qwen4-mac-local"
+api_base = "http://127.0.0.1:8080/v1"
+model = "qwen4-35b-a3b-mac"
+description = "Local M5 Mac llama.cpp b12973 (--lazy-mode auto) Qwen4-35B-A3B oracle-orchestrator coordinator."
+lean_prompt = false
+
 [[studio_nodes]]
 name = "oracle-pro-home"
 api_base = "http://127.0.0.1:2234/v1"
