@@ -153,6 +153,46 @@ public struct HarnessProfile: Codable, Identifiable, Equatable, Sendable {
                 isBuiltIn: true
             ),
             HarnessProfile(
+                id: UUID(uuidString: "11111111-0000-4000-8000-000000000005")!,
+                name: "Hybrid · Claude planner + Oracle specialists",
+                notes: "Hybrid mode: Claude Sonnet plans and reviews; ASM and domain turns go to local Oracle specialists (see `ZRTaskRouter` rules in src/core/task_router.py).",
+                kind: .z3cliStdio,
+                executablePath: StudioPaths.pythonExecutable,
+                arguments: [
+                    "-m", "z3cli", "--serve",
+                    "--backend", "studio",
+                    "--mode", "hybrid",
+                    "--orchestrator", "claude-sonnet",
+                    "--tools",
+                ],
+                workingDirectory: StudioPaths.repoRoot,
+                environment: [:],
+                endpointURL: "",
+                apiKey: "",
+                modelName: "claude-sonnet",
+                isBuiltIn: true
+            ),
+            HarnessProfile(
+                id: UUID(uuidString: "11111111-0000-4000-8000-000000000006")!,
+                name: "Hybrid · GPT planner + Oracle specialists",
+                notes: "Hybrid mode with an OpenAI planner (gpt-4o lane). Planning and review go to the frontier; ASM and domain turns go to local Oracle specialists.",
+                kind: .z3cliStdio,
+                executablePath: StudioPaths.pythonExecutable,
+                arguments: [
+                    "-m", "z3cli", "--serve",
+                    "--backend", "studio",
+                    "--mode", "hybrid",
+                    "--orchestrator", "gpt-4o",
+                    "--tools",
+                ],
+                workingDirectory: StudioPaths.repoRoot,
+                environment: [:],
+                endpointURL: "",
+                apiKey: "",
+                modelName: "gpt-4o",
+                isBuiltIn: true
+            ),
+            HarnessProfile(
                 id: UUID(uuidString: "11111111-0000-4000-8000-000000000004")!,
                 name: "z3cli · WebSocket Bridge",
                 notes: "Connect over Tailscale/localhost WebSocket bridge (`z3cli --bridge`).",
@@ -187,9 +227,25 @@ public final class HarnessProfileStore: ObservableObject {
             self.selectedProfileID = defaults[0].id
             saveToDisk()
         } else {
-            self.profiles = loaded
+            self.profiles = Self.mergingNewBuiltIns(into: loaded)
             self.selectedProfileID = loaded[0].id
+            if self.profiles.count != loaded.count {
+                saveToDisk()
+            }
         }
+        UserDefaults.standard.set(Self.builtInSeedVersion, forKey: Self.builtInSeedVersionKey)
+    }
+
+    /// Bumped when built-in profiles are added. Saved lists get the new built-ins once, so a
+    /// profile the user later deletes does not come back on every launch.
+    static let builtInSeedVersion = 2
+    static let builtInSeedVersionKey = "z3studio.harnessProfiles.builtInSeedVersion"
+
+    static func mergingNewBuiltIns(into loaded: [HarnessProfile], defaults: [HarnessProfile] = HarnessProfile.builtInDefaults()) -> [HarnessProfile] {
+        let seeded = UserDefaults.standard.integer(forKey: builtInSeedVersionKey)
+        guard seeded < builtInSeedVersion else { return loaded }
+        let known = Set(loaded.map(\.id))
+        return loaded + defaults.filter { !known.contains($0.id) }
     }
 
     public var selectedProfile: HarnessProfile? {
@@ -245,7 +301,7 @@ public final class HarnessProfileStore: ObservableObject {
 
     public static func defaultStorageURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+            ?? URL(fileURLWithPath: StudioPaths.homeDirectory, isDirectory: true).appendingPathComponent("Library/Application Support", isDirectory: true)
         return appSupport
             .appendingPathComponent("Z3Studio", isDirectory: true)
             .appendingPathComponent("harness_profiles.json", isDirectory: false)

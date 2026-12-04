@@ -4,6 +4,8 @@ import Foundation
 public enum EvalSuiteRunnerMode: String, Codable, Sendable {
     case z3cliHarnessEval
     case openAIEndpointEval
+    /// Fixture tasks run through a live z3cli turn, then graded by the fixture's build and emulator checks.
+    case outcomeTaskEval
 }
 
 public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
@@ -71,6 +73,17 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
                 workingDirectory: StudioPaths.repoRoot,
                 packPath: "\(StudioPaths.repoRoot)/evals/z3cli_harness_eval_v1.jsonl",
                 declaredCases: 22
+            ),
+            EvalSuiteSpec(
+                id: "z3cli-outcome-v1",
+                name: "z3cli Outcome Tasks (Fixture)",
+                description: "Runs fixture tasks through a live z3cli turn, then grades the result with the fixture's build check. Tasks that need an emulator are unverified without an owned Mesen2 session. Use --model override to pick the agent model.",
+                runnerMode: .outcomeTaskEval,
+                pythonExecutable: StudioPaths.pythonExecutable,
+                scriptPath: "\(StudioPaths.repoRoot)/scripts/run_z3cli_outcome_eval.py",
+                workingDirectory: StudioPaths.repoRoot,
+                packPath: "\(StudioPaths.repoRoot)/evals/outcome/tasks_v1.jsonl",
+                declaredCases: 3
             ),
             EvalSuiteSpec(
                 id: "oracle-coordinator-v1",
@@ -411,7 +424,7 @@ public final class EvalRunnerStore: ObservableObject {
 
     public init(historyURL: URL? = nil, runsDirectoryURL: URL? = nil) {
         let baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+            ?? URL(fileURLWithPath: StudioPaths.homeDirectory, isDirectory: true).appendingPathComponent("Library/Application Support", isDirectory: true)
         let appDir = baseDir.appendingPathComponent("Z3Studio", isDirectory: true)
         self.historyURL = historyURL ?? appDir.appendingPathComponent("eval_history.json", isDirectory: false)
         self.runsDirectoryURL = runsDirectoryURL ?? appDir.appendingPathComponent("eval_runs", isDirectory: true)
@@ -446,6 +459,7 @@ public final class EvalRunnerStore: ObservableObject {
             effectiveProfile.endpointURL = rawEndpoint
         }
         let cleanEndpoint = effectiveProfile.normalizedEvalEndpoint
+        let overrideModel = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModel = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? profile.modelName
             : modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -454,6 +468,15 @@ public final class EvalRunnerStore: ObservableObject {
         switch suite.runnerMode {
         case .z3cliHarnessEval:
             args.append(contentsOf: ["--json-out", reportFile.path])
+        case .outcomeTaskEval:
+            args.append(contentsOf: ["--json-out", reportFile.path])
+            let overrideModel = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !overrideModel.isEmpty {
+                args.append(contentsOf: ["--model", overrideModel])
+            }
+            if dryRun {
+                args.append("--dry-run")
+            }
         case .openAIEndpointEval:
             args.append(contentsOf: [
                 "--endpoint", cleanEndpoint,
@@ -475,9 +498,9 @@ public final class EvalRunnerStore: ObservableObject {
         let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
         env["PYTHONUNBUFFERED"] = "1"
-        env["PYTHONPATH"] = suite.runnerMode == .z3cliHarnessEval
-            ? "\(suite.workingDirectory)/src"
-            : suite.workingDirectory
+        env["PYTHONPATH"] = suite.runnerMode == .openAIEndpointEval
+            ? suite.workingDirectory
+            : "\(suite.workingDirectory)/src"
         proc.environment = env
 
         let outPipe = Pipe()
@@ -530,8 +553,8 @@ public final class EvalRunnerStore: ObservableObject {
                         wallSeconds: elapsed,
                         suite: suite,
                         harnessName: profile.name,
-                        endpointURL: suite.runnerMode == .z3cliHarnessEval ? "offline" : cleanEndpoint,
-                        modelName: suite.runnerMode == .z3cliHarnessEval ? "z3cli-offline" : cleanModel,
+                        endpointURL: Self.endpointLabel(for: suite, cleanEndpoint: cleanEndpoint),
+                        modelName: Self.modelLabel(for: suite, cleanModel: cleanModel, overrideModel: overrideModel),
                         dryRun: dryRun,
                         reportFile: reportFile,
                         startedAt: startedAt
@@ -572,6 +595,23 @@ public final class EvalRunnerStore: ObservableObject {
         liveLog.append(contentsOf: lines)
         if liveLog.count > 1000 {
             liveLog.removeFirst(liveLog.count - 1000)
+        }
+    }
+
+    private static func endpointLabel(for suite: EvalSuiteSpec, cleanEndpoint: String) -> String {
+        switch suite.runnerMode {
+        case .z3cliHarnessEval: return "offline"
+        case .outcomeTaskEval: return "live z3cli"
+        case .openAIEndpointEval: return cleanEndpoint
+        }
+    }
+
+    private static func modelLabel(for suite: EvalSuiteSpec, cleanModel: String, overrideModel: String) -> String {
+        switch suite.runnerMode {
+        case .z3cliHarnessEval: return "z3cli-offline"
+        // The outcome runner only receives --model when the user typed an override.
+        case .outcomeTaskEval: return overrideModel.isEmpty ? "registry default" : overrideModel
+        case .openAIEndpointEval: return cleanModel
         }
     }
 

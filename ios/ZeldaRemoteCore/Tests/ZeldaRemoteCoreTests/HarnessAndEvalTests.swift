@@ -369,4 +369,73 @@ final class HarnessAndEvalTests: XCTestCase {
         XCTAssertEqual(ZRPermissionMode.acceptEdits.rawValue, "accept-edits")
         XCTAssertEqual(ZRPermissionMode.plan.rawValue, "plan")
     }
+
+    func testVerificationResultParsesBuildGateSkipAndVisualDiff() {
+        let params: [String: Any] = [
+            "review_id": "req-9",
+            "name": "edit_file",
+            "server": "z3",
+            "ok": false,
+            "results": [
+                [
+                    "command": "build asar src/main.asm", "kind": "build", "ok": false, "skipped": false,
+                    "exit_code": 1, "duration_ms": 420, "output": "error: undefined label",
+                    "assertions": [], "screenshot_path": NSNull(), "visual": NSNull(),
+                ],
+                [
+                    "command": "asm_patch_test src/main.asm", "kind": "smoke", "ok": false, "skipped": true,
+                    "exit_code": NSNull(), "duration_ms": 0, "output": "Skipped because the build step failed.",
+                    "assertions": [], "screenshot_path": NSNull(), "visual": NSNull(),
+                ],
+                [
+                    "command": "asm_patch_test src/room.asm", "kind": "smoke", "ok": false, "skipped": false,
+                    "exit_code": NSNull(), "duration_ms": 2300, "output": "{}",
+                    "assertions": [["expr": "LinkHealth > 0", "ok": false, "detail": "was 0"]],
+                    "screenshot_path": "/tmp/shot.png",
+                    "visual": [
+                        "status": "changed", "changed_pixels": 16, "total_pixels": 64,
+                        "changed_fraction": 0.25, "diff_path": "/w/.z3studio/visual/room.diff.png",
+                    ],
+                ],
+            ],
+        ]
+        guard let run = ZRVerificationRun.from(params: params) else {
+            return XCTFail("expected a verification run")
+        }
+        XCTAssertFalse(run.ok)
+        XCTAssertEqual(run.title, "Verification failed")
+        XCTAssertEqual(run.steps.map(\.state), [.failed, .skipped, .failed])
+        XCTAssertEqual(run.steps[0].kindTitle, "Build")
+        XCTAssertEqual(run.steps[0].durationLabel, "420ms")
+        XCTAssertEqual(run.steps[2].durationLabel, "2.3s")
+        XCTAssertEqual(run.steps[2].assertions.first?.expr, "LinkHealth > 0")
+        XCTAssertEqual(run.steps[2].assertions.first?.ok, false)
+        XCTAssertEqual(run.steps[2].visual?.status, "changed")
+        XCTAssertEqual(run.steps[2].visual?.summaryLabel, "16 px changed (25.00%)")
+        XCTAssertEqual(run.failedCount, 2)
+    }
+
+    func testVerificationNotificationUpdatesStoreAndCapsHistory() {
+        let store = BackendStore()
+        XCTAssertEqual(RPCNotificationMethod(wire: "verification/result"), .verificationResult)
+        for index in 0..<(BackendStore.maxVerificationRuns + 3) {
+            store.ingestNotificationForTesting(.notification(method: "verification/result", params: [
+                "review_id": "rev-\(index)",
+                "name": "write_file",
+                "server": "z3",
+                "ok": true,
+                "results": [[
+                    "command": "z3asm_lint a.asm", "kind": "lint", "ok": true, "skipped": false,
+                    "exit_code": NSNull(), "duration_ms": 5, "output": "",
+                    "assertions": [], "screenshot_path": NSNull(), "visual": NSNull(),
+                ]],
+            ]))
+        }
+        XCTAssertEqual(store.verificationRuns.count, BackendStore.maxVerificationRuns)
+        XCTAssertEqual(store.verificationRuns.first?.reviewId, "rev-3")
+        XCTAssertEqual(store.verificationRuns.last?.title, "Verification passed")
+
+        store.clearTranscript()
+        XCTAssertTrue(store.verificationRuns.isEmpty)
+    }
 }

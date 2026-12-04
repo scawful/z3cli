@@ -16,7 +16,11 @@ public enum StudioPaths {
     }
 
     public static var homeDirectory: String {
-        FileManager.default.homeDirectoryForCurrentUser.path
+        #if os(macOS)
+        return FileManager.default.homeDirectoryForCurrentUser.path
+        #else
+        return NSHomeDirectory()
+        #endif
     }
 
     /// z3cli checkout. Override with `Z3CLI_REPO_ROOT`.

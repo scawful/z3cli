@@ -50,6 +50,7 @@ public enum RPCNotificationMethod: Equatable, Sendable {
     case done
     case permissionRequest
     case reviewRequest
+    case verificationResult
     case contextCompacted
     case subagentStart
     case subagentThinking
@@ -72,6 +73,7 @@ public enum RPCNotificationMethod: Equatable, Sendable {
         case "done": self = .done
         case "tool/permission_request": self = .permissionRequest
         case "tool/review_request": self = .reviewRequest
+        case "verification/result": self = .verificationResult
         case "context_compacted": self = .contextCompacted
         case "subagent/start": self = .subagentStart
         case "subagent/thinking": self = .subagentThinking

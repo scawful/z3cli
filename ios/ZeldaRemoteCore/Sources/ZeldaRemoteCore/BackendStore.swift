@@ -27,6 +27,12 @@ public final class BackendStore: ObservableObject {
     @Published public private(set) var permissionMode: ZRPermissionMode = .manual
     @Published public private(set) var checkpoints: [ZRCheckpoint] = []
     @Published public private(set) var usage: ZRUsageSnapshot = .empty
+    /// Most recent verification runs after accepted writes, newest last.
+    @Published public private(set) var verificationRuns: [ZRVerificationRun] = []
+    static let maxVerificationRuns = 20
+    /// Write reviews kept for inline diffs, newest last.
+    @Published public private(set) var reviewHistory: [ZRReviewRecord] = []
+    static let maxReviewRecords = 30
 
     /// Legacy WebSocket client kept public for existing iOS callers (`ZeldaRemote`).
     public let client: BackendClient
@@ -207,6 +213,8 @@ public final class BackendStore: ObservableObject {
         messages.removeAll()
         subagentRuns.removeAll()
         toolEvents.removeAll()
+        verificationRuns.removeAll()
+        reviewHistory.removeAll()
         streamingContent = ""
         streamingThinking = ""
         lastTurnDurationMs = nil
@@ -278,12 +286,14 @@ public final class BackendStore: ObservableObject {
     public func acceptReview() async throws {
         guard let review = pendingReview else { return }
         pendingReview = nil
+        setReviewOutcome(review.reviewId, .accepted)
         _ = try await transport.command(cmd: "tool/review", args: [review.reviewId, "accept"])
     }
 
     public func rejectReview() async throws {
         guard let review = pendingReview else { return }
         pendingReview = nil
+        setReviewOutcome(review.reviewId, .rejected)
         _ = try await transport.command(cmd: "tool/review", args: [review.reviewId, "reject"])
     }
 
@@ -324,6 +334,25 @@ public final class BackendStore: ObservableObject {
 
     public func ingestNotificationForTesting(_ parsed: ParsedRPC) {
         handleNotification(parsed)
+    }
+
+    private func appendReviewRecord(_ record: ZRReviewRecord) {
+        reviewHistory.append(record)
+        if reviewHistory.count > Self.maxReviewRecords {
+            reviewHistory.removeFirst(reviewHistory.count - Self.maxReviewRecords)
+        }
+    }
+
+    private func setReviewOutcome(_ reviewId: String, _ outcome: ZRReviewOutcome) {
+        guard let idx = reviewHistory.firstIndex(where: { $0.reviewId == reviewId }) else { return }
+        reviewHistory[idx].outcome = outcome
+    }
+
+    /// Reviews still pending when a turn ends were resolved without a decision we saw.
+    private func expirePendingReviews() {
+        for idx in reviewHistory.indices where reviewHistory[idx].outcome == .pending {
+            reviewHistory[idx].outcome = .expired
+        }
     }
 
     private func resolveChatWaiter() {
@@ -428,6 +457,7 @@ public final class BackendStore: ObservableObject {
             activeToolServer = nil
             activeToolStartedAt = nil
         case .done:
+            expirePendingReviews()
             if cancelledStreaming {
                 cancelledStreaming = false
                 streamingContent = ""
@@ -471,8 +501,15 @@ public final class BackendStore: ObservableObject {
             }
         case .reviewRequest:
             guard let review = ZRPendingReview.from(params: params) else { return }
+            appendReviewRecord(ZRReviewRecord(review: review))
             if !review.isAutoDecided {
                 pendingReview = review
+            }
+        case .verificationResult:
+            guard let run = ZRVerificationRun.from(params: params) else { return }
+            verificationRuns.append(run)
+            if verificationRuns.count > Self.maxVerificationRuns {
+                verificationRuns.removeFirst(verificationRuns.count - Self.maxVerificationRuns)
             }
         case .contextCompacted:
             let beforeTok = intParam(params["tokens_before"]) ?? 0
