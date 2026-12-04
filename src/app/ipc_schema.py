@@ -393,6 +393,15 @@ class VerificationCommandResult(TypedDict):
     visual: dict[str, Any] | None
 
 
+class RoutingDecisionParams(TypedDict):
+    # Emitted at the start of a turn in orchestrator or hybrid mode, so clients can show which model
+    # took the turn and why. `reason` is the router's explanation (for example "hybrid-asm: local specialist").
+    request_id: str
+    mode: str
+    target: str
+    reason: str
+
+
 class VerificationResultParams(TypedDict):
     # Emitted after accepted writes. `ok` is false when any non-skipped step failed.
     review_id: str
@@ -710,6 +719,10 @@ def tool_review_request_params(
     return payload
 
 
+def routing_decision_params(*, request_id: str, mode: str, target: str, reason: str) -> RoutingDecisionParams:
+    return {"request_id": request_id, "mode": mode, "target": target, "reason": reason}
+
+
 def verification_result_params(
     *,
     review_id: str,
@@ -876,6 +889,7 @@ NOTIFICATION_METHOD_TYPES: dict[str, tuple[str, type[TypedDict] | None]] = {
     "context/compacted": ("ContextCompactedNotification", ContextCompactedParams),
     "tool/review_request": ("ToolReviewNotification", ToolReviewRequestParams),
     "verification/result": ("VerificationResultNotification", VerificationResultParams),
+    "routing/decision": ("RoutingDecisionNotification", RoutingDecisionParams),
     "subagent/start": ("SubagentStartNotification", SubagentStartParams),
     "subagent/text": ("SubagentTextNotification", SubagentTextParams),
     "subagent/thinking": ("SubagentThinkingNotification", SubagentThinkingParams),

@@ -24,12 +24,14 @@ from app.ipc_schema import (
     done_params,
     error_params,
     message_params,
+    routing_decision_params,
     text_params,
     thinking_params,
     tool_call_params,
     tool_result_params,
 )
 from app.runtime import (
+    HYBRID_MODE,
     ORACLE_FAMILY_MODELS,
     ORCHESTRATOR_MODE,
     add_attachment_context_packs,
@@ -353,6 +355,21 @@ def _emit_message(
     ))
 
 
+def notify_routing_decision(state: Any, request_id: str, targets: list[Any], decisions: list[Any]) -> bool:
+    """Tell clients which model a mode-driven turn was routed to. Returns True when it was sent.
+
+    Manual and broadcast turns are not announced; their target is the user's own choice.
+    """
+    if not request_id or not decisions or state.mode not in (HYBRID_MODE, ORCHESTRATOR_MODE):
+        return False
+    state.sink.notify("routing/decision", routing_decision_params(
+        request_id=request_id,
+        mode=state.mode,
+        target=targets[0].name if targets else "",
+        reason=str(decisions[0].reason),
+    ))
+    return True
+
 async def _await_startup_tool_bridge(state: ServeState) -> None:
     """Block request handling until deferred startup tool warmup finishes."""
     task = state.startup_tool_bridge_task
@@ -448,6 +465,7 @@ async def handle_chat(
         state.request_routing_decisions[request_id] = [
             decision.to_dict() for decision in decisions
         ]
+    notify_routing_decision(state, request_id, targets, decisions)
     ensure_targets_available(targets)
 
     multi_target = len(targets) > 1

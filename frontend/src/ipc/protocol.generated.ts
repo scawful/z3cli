@@ -559,6 +559,11 @@ export interface VerificationResultNotification extends JsonRpcNotification {
   params: VerificationResultParams;
 }
 
+export interface RoutingDecisionNotification extends JsonRpcNotification {
+  method: "routing/decision";
+  params: RoutingDecisionParams;
+}
+
 export interface SubagentStartNotification extends JsonRpcNotification {
   method: "subagent/start";
   params: SubagentStartParams;
@@ -612,6 +617,7 @@ export type BackendEvent =
   | ContextCompactedNotification
   | ToolReviewNotification
   | VerificationResultNotification
+  | RoutingDecisionNotification
   | SubagentStartNotification
   | SubagentTextNotification
   | SubagentThinkingNotification
