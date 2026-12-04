@@ -10,6 +10,7 @@ struct ChatWorkspaceView: View {
     @State private var input = ""
     @State private var modelOverride = ""
     @State private var showSubagents = true
+    @State private var pendingRewind: ZRCheckpoint?
 
     private let modes = ["manual", "adaptive", "orchestrator", "trace", "debug", "author"]
 
@@ -36,6 +37,10 @@ struct ChatWorkspaceView: View {
                                     TimelineMessageRow(message: msg) { resendText in
                                         input = resendText
                                     }
+                                }
+
+                                ForEach(visibleCheckpoints) { checkpoint in
+                                    checkpointRow(checkpoint)
                                 }
 
                                 if !backendStore.toolEvents.isEmpty && backendStore.isStreaming {
@@ -75,6 +80,154 @@ struct ChatWorkspaceView: View {
             composerDock
         }
         .background(theme.canvas)
+        .confirmationDialog(
+            "Rewind these files?",
+            isPresented: Binding(
+                get: { pendingRewind != nil },
+                set: { if !$0 { pendingRewind = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingRewind
+        ) { checkpoint in
+            Button("Rewind \(checkpoint.fileCountLabel)", role: .destructive) {
+                Task { try? await backendStore.rewindCheckpoint(checkpoint.checkpointId) }
+                pendingRewind = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRewind = nil }
+        } message: { checkpoint in
+            Text("Restores the files to their state before this turn. The transcript is kept. If a file changed since, the rewind is refused.")
+        }
+    }
+
+    // MARK: - Checkpoints, Permission Mode, Usage
+
+    private var visibleCheckpoints: [ZRCheckpoint] {
+        Array(backendStore.checkpoints.filter { !$0.rewound }.prefix(8))
+    }
+
+    private var canApprovePlan: Bool {
+        backendStore.permissionMode == .plan
+            && !backendStore.isStreaming
+            && backendStore.messages.contains { $0.role == "assistant" }
+    }
+
+    private func checkpointRow(_ checkpoint: ZRCheckpoint) -> some View {
+        let names = checkpoint.paths.prefix(3).map { URL(fileURLWithPath: $0).lastPathComponent }
+        let extra = checkpoint.paths.count > 3 ? " +\(checkpoint.paths.count - 3) more" : ""
+        return HStack(spacing: 10) {
+            Image(systemName: "arrow.uturn.backward.circle")
+                .font(.system(size: 15))
+                .foregroundStyle(theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Checkpoint · \(checkpoint.label)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text(names.joined(separator: ", ") + extra)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Text(checkpoint.fileCountLabel)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.textSecondary)
+            Button("Rewind") {
+                pendingRewind = checkpoint
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Restore these files to their state before this turn")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
+    }
+
+    private var permissionModePill: some View {
+        let current = backendStore.permissionMode
+        return Menu {
+            ForEach(ZRPermissionMode.allCases) { mode in
+                Button {
+                    Task { try? await backendStore.setPermissionMode(mode) }
+                } label: {
+                    HStack {
+                        Image(systemName: mode.symbol)
+                        Text(mode.title)
+                        if mode == current {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                .help(mode.detail)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: current.symbol)
+                Text(current.title)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(current == .plan ? theme.accent : theme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(current.detail)
+    }
+
+    private var usageMeterPill: some View {
+        let usage = backendStore.usage
+        return Menu {
+            Section("Session token budget") {
+                ForEach([0, 50_000, 200_000, 1_000_000], id: \.self) { budget in
+                    Button(budget == 0 ? "Off" : "\(ZRUsageSnapshot.compact(budget)) tokens") {
+                        Task { try? await backendStore.setTokenBudget(budget) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if usage.budgetLevel == .warn || usage.budgetLevel == .over {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
+                Text(usage.tokenLabel)
+                if let cost = usage.costLabel {
+                    Text(cost).foregroundStyle(theme.textMuted)
+                }
+            }
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(budgetColor(usage.budgetLevel))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(usageHelp(usage))
+    }
+
+    private func budgetColor(_ level: ZRUsageSnapshot.BudgetLevel) -> Color {
+        switch level {
+        case .over: return theme.danger
+        case .warn: return theme.warning
+        case .ok, .off: return theme.textSecondary
+        }
+    }
+
+    private func usageHelp(_ usage: ZRUsageSnapshot) -> String {
+        var lines = ["Prompt \(ZRUsageSnapshot.compact(usage.promptTokens)) · completion \(ZRUsageSnapshot.compact(usage.completionTokens))"]
+        if usage.unpricedTokens > 0 {
+            lines.append("\(ZRUsageSnapshot.compact(usage.unpricedTokens)) tokens are unpriced (local models)")
+        }
+        if usage.budgetLevel == .warn {
+            lines.append("Near the session budget")
+        } else if usage.budgetLevel == .over {
+            lines.append("Over the session budget")
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Welcome Hero
@@ -315,12 +468,31 @@ struct ChatWorkspaceView: View {
 
                 HStack(spacing: 8) {
                     modeMenuPill
+                    permissionModePill
                     if let cfg = backendStore.config, !cfg.models.isEmpty {
                         modelMenuPill(cfg: cfg)
                     }
                     presetsMenuPill
 
+                    if canApprovePlan {
+                        Button {
+                            Task { try? await backendStore.approvePlanAndImplement() }
+                        } label: {
+                            Label("Approve Plan", systemImage: "checkmark.seal")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(theme.primary)
+                        .foregroundStyle(Color.black)
+                        .controlSize(.small)
+                        .help("Leave plan mode, allow edits, and carry out the plan")
+                    }
+
                     Spacer()
+
+                    usageMeterPill
 
                     Text("Return send · Shift+Return newline")
                         .font(.system(size: 10.5))

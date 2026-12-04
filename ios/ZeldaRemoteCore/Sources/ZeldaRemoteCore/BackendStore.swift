@@ -24,6 +24,9 @@ public final class BackendStore: ObservableObject {
     @Published public private(set) var subagentRuns: [ZRSubagentRun] = []
     @Published public private(set) var toolEvents: [ZRToolTraceEvent] = []
     @Published public private(set) var stderrLog: [String] = []
+    @Published public private(set) var permissionMode: ZRPermissionMode = .manual
+    @Published public private(set) var checkpoints: [ZRCheckpoint] = []
+    @Published public private(set) var usage: ZRUsageSnapshot = .empty
 
     /// Legacy WebSocket client kept public for existing iOS callers (`ZeldaRemote`).
     public let client: BackendClient
@@ -284,6 +287,41 @@ public final class BackendStore: ObservableObject {
         _ = try await transport.command(cmd: "tool/review", args: [review.reviewId, "reject"])
     }
 
+    /// Switch the backend permission mode (`/permission-mode`). The ready notification confirms it.
+    public func setPermissionMode(_ mode: ZRPermissionMode) async throws {
+        permissionMode = mode
+        do {
+            _ = try await sendCommand(cmd: "/permission-mode", args: [mode.rawValue])
+        } catch {
+            self.error = error.localizedDescription
+            throw error
+        }
+    }
+
+    /// Restore files changed by a checkpoint. Pass `force` to overwrite files edited after the turn.
+    public func rewindCheckpoint(_ checkpointId: String, force: Bool = false) async throws {
+        var args = [checkpointId]
+        if force { args.append("--force") }
+        do {
+            _ = try await sendCommand(cmd: "/rewind", args: args)
+            addSystemMessage("Rewound checkpoint \(checkpointId.isEmpty ? "(latest)" : checkpointId).")
+        } catch {
+            self.error = error.localizedDescription
+            throw error
+        }
+    }
+
+    /// Set the session token budget. Zero turns the budget off.
+    public func setTokenBudget(_ tokens: Int) async throws {
+        _ = try await sendCommand(cmd: "/budget", args: [tokens > 0 ? String(tokens) : "off"])
+    }
+
+    /// Leave plan mode, switch to accept-edits, and ask the model to carry out the plan it just wrote.
+    public func approvePlanAndImplement() async throws {
+        try await setPermissionMode(.acceptEdits)
+        try await sendMessage("Carry out the plan above. Make the edits and verify them.")
+    }
+
     public func ingestNotificationForTesting(_ parsed: ParsedRPC) {
         handleNotification(parsed)
     }
@@ -312,6 +350,15 @@ public final class BackendStore: ObservableObject {
             promptTokens = intParam(params["prompt_tokens"]) ?? 0
             completionTokens = intParam(params["completion_tokens"]) ?? 0
             config = ZRAppConfig(params: params)
+            if let raw = params["permission_mode"] as? String, let mode = ZRPermissionMode(rawValue: raw) {
+                permissionMode = mode
+            }
+            if let rawCheckpoints = params["checkpoints"] as? [[String: Any]] {
+                checkpoints = rawCheckpoints.compactMap { ZRCheckpoint.from(dictionary: $0) }
+            }
+            if let rawUsage = params["usage"] as? [String: Any] {
+                usage = ZRUsageSnapshot.from(dictionary: rawUsage)
+            }
         case .message:
             var msg = ZRMessage.fromNotificationParams(params)
             if msg.role == "assistant" {
@@ -411,9 +458,22 @@ public final class BackendStore: ObservableObject {
             activeToolStartedAt = nil
             resolveChatWaiter()
         case .permissionRequest:
-            pendingPermission = ZRPendingPermission.from(params: params)
+            guard let request = ZRPendingPermission.from(params: params) else { return }
+            if request.isAutoDecided {
+                // The permission mode already decided this call. Only surface denials,
+                // so the user can see why a tool did not run.
+                if request.decision == "deny" {
+                    addSystemMessage("Blocked (\(permissionMode.title)): \(request.server.isEmpty ? request.name : "\(request.server) · \(request.name)")"
+                        + (request.reason.map { " — \($0)" } ?? ""))
+                }
+            } else {
+                pendingPermission = request
+            }
         case .reviewRequest:
-            pendingReview = ZRPendingReview.from(params: params)
+            guard let review = ZRPendingReview.from(params: params) else { return }
+            if !review.isAutoDecided {
+                pendingReview = review
+            }
         case .contextCompacted:
             let beforeTok = intParam(params["tokens_before"]) ?? 0
             let afterTok = intParam(params["tokens_after"]) ?? 0

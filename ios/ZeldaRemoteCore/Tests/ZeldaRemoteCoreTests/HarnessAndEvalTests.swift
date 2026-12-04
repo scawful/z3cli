@@ -294,4 +294,79 @@ final class HarnessAndEvalTests: XCTestCase {
         )
         XCTAssertEqual(missing.totalCases, 16)
     }
+
+    func testReadyPayloadPopulatesPermissionModeCheckpointsAndUsage() {
+        let store = BackendStore()
+        store.ingestNotificationForTesting(.notification(method: "ready", params: [
+            "version": "test",
+            "backend": "studio",
+            "active_model": "oracle-fast",
+            "mode": "manual",
+            "permission_mode": "plan",
+            "checkpoints": [
+                ["checkpoint_id": "req-2", "label": "edit_file", "created_at": 1_700_000_000.0,
+                 "paths": ["/w/a.asm", "/w/b.asm"], "file_count": 2, "rewound": false],
+                ["checkpoint_id": "req-1", "label": "write_file", "created_at": 1_699_999_000.0,
+                 "paths": ["/w/c.asm"], "file_count": 1, "rewound": true],
+            ],
+            "usage": [
+                "prompt_tokens": 1200,
+                "completion_tokens": 300,
+                "total_tokens": 1500,
+                "estimated_cost_usd": 0.0,
+                "unpriced_tokens": 1500,
+                "budget": ["budget_tokens": 1000, "used_tokens": 1500, "fraction": 1.5, "level": "over"],
+            ],
+        ]))
+        XCTAssertEqual(store.permissionMode, .plan)
+        XCTAssertEqual(store.checkpoints.count, 2)
+        XCTAssertEqual(store.checkpoints[0].fileCountLabel, "2 files")
+        XCTAssertTrue(store.checkpoints[1].rewound)
+        XCTAssertEqual(store.usage.totalTokens, 1500)
+        XCTAssertEqual(store.usage.budgetLevel, .over)
+        XCTAssertEqual(store.usage.tokenLabel, "1.5k / 1.0k")
+        XCTAssertNil(store.usage.costLabel)
+    }
+
+    func testAutoDecidedPermissionDoesNotOpenApprovalSheetButDenialIsNoted() {
+        let store = BackendStore()
+        store.ingestNotificationForTesting(.notification(method: "tool/permission_request", params: [
+            "name": "edit_file",
+            "server": "afs",
+            "arguments": "{}",
+            "reason": "Plan mode: write tools are blocked.",
+            "decision": "deny",
+        ]))
+        XCTAssertNil(store.pendingPermission)
+        XCTAssertEqual(store.messages.last?.role, "system")
+        XCTAssertTrue(store.messages.last?.content.contains("Blocked") == true)
+
+        store.ingestNotificationForTesting(.notification(method: "tool/permission_request", params: [
+            "name": "write_thing",
+            "server": "z3ed",
+            "arguments": "{}",
+        ]))
+        XCTAssertEqual(store.pendingPermission?.name, "write_thing")
+    }
+
+    func testAutoDecidedReviewDoesNotOpenReviewSheet() {
+        let store = BackendStore()
+        store.ingestNotificationForTesting(.notification(method: "tool/review_request", params: [
+            "review_id": "review-1",
+            "name": "edit_file",
+            "server": "afs",
+            "summary": "1 file change",
+            "paths": ["a.asm"],
+            "diff_lines": [],
+            "omitted": 0,
+            "decision": "accept",
+        ]))
+        XCTAssertNil(store.pendingReview)
+    }
+
+    func testPermissionModeWireValuesMatchBackend() {
+        XCTAssertEqual(ZRPermissionMode.manual.rawValue, "manual")
+        XCTAssertEqual(ZRPermissionMode.acceptEdits.rawValue, "accept-edits")
+        XCTAssertEqual(ZRPermissionMode.plan.rawValue, "plan")
+    }
 }

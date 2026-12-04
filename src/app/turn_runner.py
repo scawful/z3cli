@@ -78,6 +78,8 @@ from core.engine import (
 )
 from core.oracle_teacher_router import build_teacher_router_system_prompt
 from core.provider import encode_image_content_part
+from core.permission_modes import build_permission_mode_prompt
+from core.project_memory import build_project_memory_prompt
 from core.subagent_bridge import SubagentBridge
 from core.tool_bridge import CompositeBridge, ToolBridge
 
@@ -618,6 +620,8 @@ async def handle_chat(
                 focus_context,
                 include_project_context=not use_lean_llamacpp_prompt(state),
             ),
+            build_permission_mode_prompt(getattr(state, "permission_mode", "manual")),
+            "" if use_lean_llamacpp_prompt(state) else build_project_memory_prompt(state.workspace),
             build_local_identity_prompt(target),
             build_oracle_natural_chat_prompt(message) if target.name in ORACLE_FAMILY_MODELS else "",
             build_oracle_hidden_routing_prompt(message),
@@ -855,6 +859,15 @@ async def handle_chat(
                 elif isinstance(event, DoneEvent):
                     state.prompt_tokens += event.prompt_tokens
                     state.completion_tokens += event.completion_tokens
+                    usage_meter = getattr(state, "usage", None)
+                    if usage_meter is not None:
+                        usage_meter.record(
+                            target.name,
+                            event.prompt_tokens,
+                            event.completion_tokens,
+                            input_usd_per_mtok=target.input_usd_per_mtok,
+                            output_usd_per_mtok=target.output_usd_per_mtok,
+                        )
                     state.cache_creation_tokens += event.cache_creation_tokens
                     state.cache_read_tokens += event.cache_read_tokens
                     prompt_tokens += event.prompt_tokens

@@ -230,19 +230,29 @@ public struct ZRPendingPermission: Equatable, Sendable {
     public let name: String
     public let server: String
     public let arguments: String
+    /// Set when the permission mode already decided the call ("allow" or "deny"). Such
+    /// notifications are informational and never open the approval sheet.
+    public let decision: String?
+    public let reason: String?
 
-    public init(name: String, server: String, arguments: String) {
+    public init(name: String, server: String, arguments: String, decision: String? = nil, reason: String? = nil) {
         self.name = name
         self.server = server
         self.arguments = arguments
+        self.decision = decision
+        self.reason = reason
     }
+
+    public var isAutoDecided: Bool { decision != nil }
 
     public static func from(params p: [String: Any]) -> ZRPendingPermission? {
         guard let name = p["name"] as? String else { return nil }
         return ZRPendingPermission(
             name: name,
             server: (p["server"] as? String) ?? "",
-            arguments: (p["arguments"] as? String) ?? ""
+            arguments: (p["arguments"] as? String) ?? "",
+            decision: p["decision"] as? String,
+            reason: p["reason"] as? String
         )
     }
 
@@ -262,6 +272,10 @@ public struct ZRPendingReview: Equatable, Sendable, Identifiable {
     public let omitted: Int
     public let verificationCommands: [String]
     public let timeoutSeconds: Double?
+    /// "accept" or "reject" when the permission mode or tool policy decided the review.
+    public let decision: String?
+
+    public var isAutoDecided: Bool { decision != nil }
 
     public init(
         reviewId: String,
@@ -272,8 +286,10 @@ public struct ZRPendingReview: Equatable, Sendable, Identifiable {
         diffLines: [String],
         omitted: Int,
         verificationCommands: [String],
-        timeoutSeconds: Double?
+        timeoutSeconds: Double?,
+        decision: String? = nil
     ) {
+        self.decision = decision
         self.reviewId = reviewId
         self.name = name
         self.server = server
@@ -304,7 +320,8 @@ public struct ZRPendingReview: Equatable, Sendable, Identifiable {
             diffLines: (p["diff_lines"] as? [String]) ?? [],
             omitted: ParsedRPC.intValue(p["omitted"]) ?? 0,
             verificationCommands: (p["verification_commands"] as? [String]) ?? [],
-            timeoutSeconds: timeout
+            timeoutSeconds: timeout,
+            decision: p["decision"] as? String
         )
     }
 }

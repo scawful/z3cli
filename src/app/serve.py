@@ -117,9 +117,15 @@ from services.inventory.contract import inventory_query_response, inventory_snap
 from app.shell_session import PersistentShellSession
 from app.verify import run_verification_hooks, select_verification_commands
 from app.write_review import (
-    ToolWriteContext, build_review_preview, detect_changes, prepare_write_context,
-    restore_write_context,
+    ToolWriteContext, build_review_preview, detect_changes, looks_like_write_tool,
+    prepare_write_context, restore_write_context,
 )
+from app.checkpoints import CheckpointStore
+from core.permission_modes import (
+    DEFAULT_PERMISSION_MODE, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODES,
+    bridge_declares_write, decide_permission, normalize_permission_mode,
+)
+from core.usage_meter import UsageMeter
 from core.session import (
     Session, export_training, find_session, list_sessions, load_session_bundle,
     load_session_bundle_without_thinking,
@@ -631,6 +637,14 @@ class ServeState:
         self.last_active_at = ""
         self.last_active_model = ""
         self.permission_rules: dict[str, bool] = {}
+        # Session-level gate: manual (prompt), accept-edits, or plan (read-only).
+        self.permission_mode = DEFAULT_PERMISSION_MODE
+        # Call ids whose file edits were auto-approved by accept-edits mode, so the
+        # post-write review is skipped for them (they are still checkpointed).
+        self.auto_accepted_call_ids: set[str] = set()
+        self.plan_blocked_count = 0
+        self.checkpoints = CheckpointStore()
+        self.usage = UsageMeter()
         self.session = Session()
         self.cancel_requested = False
         self.permission_wait_timeout_s = max(0.0, DEFAULT_PERMISSION_WAIT_TIMEOUT_S)
@@ -1049,6 +1063,37 @@ class ServeState:
         if write_context is not None:
             self.pending_write_contexts[call_id] = write_context
         cached = self.permission_rules.get(rule_key)
+        if cached is False:
+            # An explicit session deny always wins, including over mode allowances.
+            self.pending_write_contexts.pop(call_id, None)
+            return False
+        declared = bridge_declares_write(self.bridge, tool_name)
+        is_write = bool(declared) if declared is not None else looks_like_write_tool(tool_name, arguments)
+        is_write = is_write or write_context is not None
+        mode_decision = decide_permission(
+            self.permission_mode,
+            is_write=is_write,
+            is_file_edit=write_context is not None,
+        )
+        if mode_decision.decided:
+            approved = mode_decision.action == "allow"
+            self.sink.notify(
+                "tool/permission_request",
+                tool_permission_request_params(
+                    tool_name,
+                    server,
+                    arguments,
+                    reason=mode_decision.reason,
+                    decision="allow" if approved else "deny",
+                ),
+            )
+            if approved:
+                if self.permission_mode == PERMISSION_MODE_ACCEPT_EDITS:
+                    self.auto_accepted_call_ids.add(call_id)
+            else:
+                self.plan_blocked_count += 1
+                self.pending_write_contexts.pop(call_id, None)
+            return approved
         if cached is not None:
             if not cached:
                 self.pending_write_contexts.pop(call_id, None)
@@ -1126,6 +1171,8 @@ class ServeState:
     ) -> str:
         write_context = self.pending_write_contexts.pop(call_id, None)
         request_id = self.tool_call_request_ids.get(call_id, "")
+        auto_accepted = call_id in self.auto_accepted_call_ids
+        self.auto_accepted_call_ids.discard(call_id)
         if self.is_request_cancelled(request_id):
             if write_context is not None:
                 restore_write_context(write_context)
@@ -1154,6 +1201,7 @@ class ServeState:
             if self.verify_hooks
             else []
         )
+        review_policy = "allow" if auto_accepted else self.tool_policy
         self.sink.notify("tool/review_request", tool_review_request_params(
             review_id=review.review_id,
             name=tool_name,
@@ -1163,13 +1211,16 @@ class ServeState:
             diff_lines=review.diff_lines,
             omitted=review.omitted,
             verification_commands=verification_commands,
-            timeout_s=self.review_wait_timeout_s if self.tool_policy == "ask" else None,
-            decision=None if self.tool_policy == "ask" else ("accept" if self.tool_policy == "allow" else "reject"),
+            timeout_s=self.review_wait_timeout_s if review_policy == "ask" else None,
+            decision=None if review_policy == "ask" else ("accept" if review_policy == "allow" else "reject"),
         ))
-        decided_by = "user" if self.tool_policy == "ask" else "tool policy"
+        if auto_accepted:
+            decided_by = "accept-edits mode"
+        else:
+            decided_by = "user" if self.tool_policy == "ask" else "tool policy"
         review_timed_out = False
-        if self.tool_policy != "ask":
-            self.tool_review_action = "accept" if self.tool_policy == "allow" else "reject"
+        if review_policy != "ask":
+            self.tool_review_action = "accept" if review_policy == "allow" else "reject"
         else:
             event = asyncio.Event()
             self.tool_review_decision = event
@@ -1199,9 +1250,10 @@ class ServeState:
             restore_write_context(write_context)
             if review_timed_out:
                 return result + "\n\n[Filesystem diff review timed out. Changes were reverted.]"
-            if self.tool_policy != "ask":
+            if review_policy != "ask":
                 self.policy_denials.append(f"{server}:{tool_name}")
             return result + f"\n\n[Filesystem diff rejected by {decided_by}. Changes were reverted.]"
+        self.checkpoints.record(request_id, tool_name, changes)
 
         if not self.verify_hooks:
             return result + f"\n\n[Filesystem diff accepted by {decided_by}.]"
@@ -1646,6 +1698,10 @@ def build_ready_params(state: ServeState) -> ReadyParams:
         "rom_path": str(state.rom_path) if state.rom_path else "",
         "tools_enabled": state.tools_enabled,
         "tools_write": state.tools_write,
+        "permission_mode": state.permission_mode,
+        "permission_modes": list(PERMISSION_MODES),
+        "checkpoints": state.checkpoints.list()[:20],
+        "usage": state.usage.snapshot(),
         "verify_hooks": state.verify_hooks,
         "registry_path": str(state.registry_path),
         "servers": state.bridge.server_names if state.bridge else [],
@@ -2677,6 +2733,65 @@ async def handle_command(state: ServeState, req_id: int, params: dict) -> None:
         await _refresh_tool_bridge_immediately(state)
         _schedule_ready_notification(state)
         _respond(req_id, result={"tools_enabled": state.tools_enabled})
+        return
+
+    if cmd == "/permission-mode":
+        if not args:
+            _respond(req_id, result={"permission_mode": state.permission_mode, "modes": list(PERMISSION_MODES)})
+            return
+        mode = normalize_permission_mode(args[0])
+        if mode is None:
+            _respond(req_id, error=f"Usage: /permission-mode <{'|'.join(PERMISSION_MODES)}>")
+            return
+        state.permission_mode = mode
+        _persist_state(state, {"permission_mode": mode})
+        _schedule_ready_notification(state)
+        _respond(req_id, result={"permission_mode": mode})
+        return
+
+    if cmd == "/checkpoints":
+        _respond(req_id, result={"checkpoints": state.checkpoints.list()})
+        return
+
+    if cmd == "/rewind":
+        flags = {"--force", "force"}
+        force = any(str(arg).lower() in flags for arg in args)
+        targets = [str(arg) for arg in args if str(arg).lower() not in flags]
+        outcome = state.checkpoints.rewind(targets[0] if targets else "", force=force)
+        if outcome.error or outcome.conflicts:
+            detail = outcome.error
+            if outcome.conflicts:
+                detail += ": " + ", ".join(outcome.conflicts[:5])
+            _respond(req_id, error=detail)
+            return
+        _persist_state(state)
+        _schedule_ready_notification(state)
+        _respond(req_id, result={
+            "checkpoint_id": outcome.checkpoint_id,
+            "restored": outcome.restored,
+        })
+        return
+
+    if cmd == "/budget":
+        if not args:
+            _respond(req_id, result={"budget": state.usage.budget_status()})
+            return
+        raw = str(args[0]).strip().lower()
+        if raw in {"off", "0"}:
+            budget = 0
+        else:
+            try:
+                budget = int(raw.replace("_", ""))
+            except ValueError:
+                _respond(req_id, error="Usage: /budget <tokens|off>")
+                return
+            if budget < 0:
+                _respond(req_id, error="Usage: /budget <tokens|off>")
+                return
+        state.usage.budget_tokens = budget
+        _persist_state(state, {"token_budget": budget})
+        _schedule_ready_notification(state)
+        _respond(req_id, result={"budget": state.usage.budget_status()})
         return
 
     if cmd == "/tools-write":

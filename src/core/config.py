@@ -152,6 +152,9 @@ class ModelConfig:
     # Cloud provider fields
     api_base: str = ""      # override endpoint (e.g. custom Anthropic proxy)
     api_key_env: str = ""   # env var name for API key (e.g. "ANTHROPIC_API_KEY")
+    # Optional list prices in USD per million tokens. Zero means unpriced (local models).
+    input_usd_per_mtok: float = 0.0
+    output_usd_per_mtok: float = 0.0
     # Prompt caching: cache system prompt + tool list on Anthropic. No-op for local models.
     prompt_cache: bool = True
     # Context compaction: target context window in tokens. 0 disables auto-compaction.
@@ -625,6 +628,8 @@ def load_registry(
             tool_profile=tool_profile,
             api_base=str(raw_model.get("api_base", "") or ""),
             api_key_env=str(raw_model.get("api_key_env", "") or ""),
+            input_usd_per_mtok=float(raw_model.get("input_usd_per_mtok", 0.0) or 0.0),
+            output_usd_per_mtok=float(raw_model.get("output_usd_per_mtok", 0.0) or 0.0),
             prompt_cache=bool(raw_model.get("prompt_cache", True)),
             context_budget=int(raw_model.get("context_budget", 0) or 0),
             deferred_tools=bool(raw_model.get("deferred_tools", False)),
