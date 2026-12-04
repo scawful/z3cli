@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
+import traceback
 from typing import Any
 from unittest.mock import patch
 
@@ -38,6 +40,7 @@ from core.afs_context import compose_warm_prefix  # noqa: E402
 from core.config import ModelConfig, Z3UI_MODEL_ORDER, load_registry  # noqa: E402
 from core.engine import (  # noqa: E402
     ChatEngine,
+    _truncate_tool_result,
     DoneEvent,
     TextEvent,
     ToolResultEvent,
@@ -570,6 +573,254 @@ async def _eval_workbench_rpc_dispatch() -> dict[str, Any]:
         return {"rpcs_verified": 5, "wrapped_tool_count": len(wrapped_names)}
 
 
+# ---------------------------------------------------------------------------
+# Engine / bridge hardening evals (scripted providers, no network)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedProvider:
+    """Minimal provider replaying scripted rounds and recording each request."""
+
+    name = "local"
+
+    def __init__(self, scripts: list[list[CompletionChunk]]) -> None:
+        self._scripts = list(scripts)
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest):
+        self.requests.append(request)
+        for chunk in self._scripts.pop(0) if self._scripts else []:
+            yield chunk
+
+    async def check_connection(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
+
+class _RoomBridge:
+    """Fake z3ed-style bridge that records executed calls."""
+
+    _TOOLS = ("dungeon_list_sprites", "dungeon_describe_room", "workspace_write", "list_skills")
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    @property
+    def tool_count(self) -> int:
+        return len(self._TOOLS)
+
+    def get_tool_server(self, name: str) -> str:
+        del name
+        return "z3ed"
+
+    def get_openai_tools(self) -> list[dict]:
+        return [
+            {"type": "function", "function": {"name": n, "description": n, "parameters": {"type": "object", "properties": {}}}}
+            for n in self._TOOLS
+        ]
+
+    async def call_tool(self, name: str, arguments: dict) -> str:
+        self.calls.append((name, dict(arguments)))
+        if name == "workspace_write":
+            return json.dumps({"ok": True, "written": True})
+        return json.dumps({"ok": True, "room": arguments.get("room"), "sprites": ["keese"]})
+
+
+def _tool_round(call_id: str, name: str, args: str) -> list[CompletionChunk]:
+    return [CompletionChunk(tool_calls=[ToolCallDelta(id=call_id, name=name, arguments=args)], stop_reason="tool_use")]
+
+
+def _text_round(value: str) -> list[CompletionChunk]:
+    return [CompletionChunk(content=ContentDelta(text=value), stop_reason="stop")]
+
+
+def _think_only_round(value: str) -> list[CompletionChunk]:
+    return [CompletionChunk(content=ContentDelta(reasoning=value), stop_reason="stop")]
+
+
+async def _eval_engine_duplicate_tool_guard() -> dict[str, Any]:
+    # 1) Identical read-only call (different whitespace) is blocked without hitting the bridge.
+    bridge = _RoomBridge()
+    provider = _ScriptedProvider([
+        _tool_round("c1", "dungeon_list_sprites", '{"room": "0x59"}'),
+        _tool_round("c2", "dungeon_list_sprites", '{ "room" : "0x59" }'),
+        _text_round("Room 0x59 has one sprite."),
+    ])
+    events = [e async for e in ChatEngine(provider=provider, bridge=bridge).chat("inspect", "m", max_rounds=6)]
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+    _assert(bridge.calls == [("dungeon_list_sprites", {"room": "0x59"})], f"duplicate reached bridge: {bridge.calls}")
+    _assert(len(results) == 2 and "LOOP DETECTED" in results[1].result, "duplicate call was not flagged")
+
+    # 2) A mutating call in between invalidates the read-only duplicate cache.
+    bridge2 = _RoomBridge()
+    provider2 = _ScriptedProvider([
+        _tool_round("c1", "dungeon_list_sprites", '{"room":"0x59"}'),
+        _tool_round("c2", "workspace_write", '{"path":"a.asm"}'),
+        _tool_round("c3", "dungeon_list_sprites", '{"room":"0x59"}'),
+        _text_round("Verified after edit."),
+    ])
+    events2 = [e async for e in ChatEngine(provider=provider2, bridge=bridge2).chat("edit", "m", max_rounds=6)]
+    _assert(len(bridge2.calls) == 3, f"re-read after write should execute: {bridge2.calls}")
+    _assert(not any("LOOP DETECTED" in e.result for e in events2 if isinstance(e, ToolResultEvent)), "write failed to clear dup cache")
+    return {"blocked_duplicates": 1, "post_write_reads": 1}
+
+
+async def _eval_engine_empty_reply_recovery() -> dict[str, Any]:
+    bridge = _RoomBridge()
+    provider = _ScriptedProvider([
+        _tool_round("c1", "dungeon_describe_room", '{"room":"0x59"}'),
+        _think_only_round("Inspecting doors..."),
+        _text_round("Room 0x59 has 5 doors."),
+    ])
+    events = [
+        e async for e in ChatEngine(provider=provider, bridge=bridge).chat(
+            "inspect", "m", system="You are Somaria.", thinking=True, max_rounds=1
+        )
+    ]
+    answer = "".join(e.text for e in events if isinstance(e, TextEvent))
+    done = next(e for e in events if isinstance(e, DoneEvent))
+    _assert(answer == "Room 0x59 has 5 doors.", f"unexpected recovered answer: {answer!r}")
+    _assert(len(provider.requests) == 3, f"expected exactly one recovery round, got {len(provider.requests)} requests")
+    recovery = provider.requests[-1]
+    _assert(recovery.tools is None, "recovery round must disable tools")
+    _assert(recovery.thinking_enabled is False, "recovery round must disable thinking")
+    _assert("Somaria" in (recovery.system or ""), "recovery round lost the base system prompt")
+    _assert([r["kind"] for r in done.rounds] == ["tool", "answer", "empty_recovery"], f"round kinds: {[r['kind'] for r in done.rounds]}")
+    _assert(done.stop_reason == "complete" and done.ok, f"unexpected stop: {done.stop_reason}")
+
+    # A still-empty retry must report stop_reason=empty rather than loop forever.
+    provider2 = _ScriptedProvider([
+        _tool_round("c1", "dungeon_list_sprites", '{"room":"0x59"}'),
+        _think_only_round("hm"),
+        _think_only_round("still hm"),
+    ])
+    events2 = [e async for e in ChatEngine(provider=provider2, bridge=_RoomBridge()).chat("inspect", "m", thinking=True, max_rounds=6)]
+    done2 = next(e for e in events2 if isinstance(e, DoneEvent))
+    _assert(done2.stop_reason == "empty" and not done2.ok, f"expected empty stop, got {done2.stop_reason}")
+    _assert(len(provider2.requests) == 3, f"recovery must be bounded, saw {len(provider2.requests)} requests")
+    return {"recovered_rounds": 3, "bounded_empty_requests": 3}
+
+
+async def _eval_tool_result_truncation() -> dict[str, Any]:
+    limit = 12000
+    # Large JSON: oversized arrays collapse while sibling keys survive and output stays valid JSON.
+    room = {
+        "room_id": 89,
+        "objects": [{"object_id": f"0x{i:03X}", "note": "padding " * 10} for i in range(120)],
+        "doors": [{"direction": "south", "type": "0x0A"}],
+        "chests": [],
+    }
+    raw = json.dumps(room, indent=2)
+    _assert(len(raw) > limit, "fixture should exceed the cap")
+    compacted = _truncate_tool_result(raw, limit, tool_name="dungeon_describe_room")
+    parsed = json.loads(compacted)
+    _assert(len(compacted) <= limit, f"compacted JSON still {len(compacted)} chars")
+    _assert(parsed["room_id"] == 89 and parsed["doors"] == room["doors"] and parsed["chests"] == [], "sibling keys were clipped")
+    _assert(parsed["objects"]["_truncated"] and parsed["objects"]["total_items"] == 120, "array not marked truncated")
+
+    # Skill catalog: every skill name survives compaction.
+    skills = [{"name": f"skill-{i:02d}", "description": "Detailed workflow guidance " * 8} for i in range(60)]
+    catalog = _truncate_tool_result(json.dumps({"ok": True, "skills": skills}), limit, tool_name="list_skills")
+    names = [item["name"] for item in json.loads(catalog)["skills"]]
+    _assert(len(names) == 60 and len(catalog) <= limit, f"skill names lost: {len(names)}/60, {len(catalog)} chars")
+
+    # Plain text: head and tail are kept with an explicit marker; short text passes through.
+    text_blob = "HEAD-" + ("x" * 30000) + "-TAIL"
+    clipped = _truncate_tool_result(text_blob, limit)
+    _assert(clipped.startswith("HEAD-") and clipped.endswith("-TAIL") and "[truncated" in clipped, "plain-text truncation lost an end or marker")
+    _assert(_truncate_tool_result("short", limit) == "short", "short results must pass through untouched")
+    return {"json_chars": len(compacted), "skills_kept": len(names)}
+
+
+async def _eval_readonly_write_gate() -> dict[str, Any]:
+    class RecordingBridge:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def get_openai_tools(self) -> list[dict]:
+            return []
+
+        async def call_tool(self, name: str, arguments: dict) -> str:
+            self.calls.append((name, dict(arguments)))
+            return "ok"
+
+    inner = RecordingBridge()
+    gate = ReadOnlyBridge(inner)
+    blocked = await gate.call_tool("write_file", {"path": "x.asm"})
+    _assert(blocked.startswith("Error:") and "read-only" in blocked, f"write tool not blocked: {blocked!r}")
+    _assert(inner.calls == [], "blocked write must never reach the inner bridge")
+
+    await gate.call_tool("dungeon_describe_room", {"room": "0x10", "write": True, "dry_run": False})
+    _assert(len(inner.calls) == 1, f"read call missing: {inner.calls}")
+    args = inner.calls[0][1]
+    _assert("write" not in args, f"write-enable flag leaked through: {args}")
+    _assert(args.get("dry_run") is True, f"dry_run not forced on: {args}")
+    return {"blocked": 1, "sanitized_args": args}
+
+
+async def _eval_engine_permission_denial() -> dict[str, Any]:
+    async def deny_writes(tool_name: str, *_args) -> bool:
+        return tool_name != "workspace_write"
+
+    bridge = _RoomBridge()
+    provider = _ScriptedProvider([
+        _tool_round("c1", "workspace_write", "{}"),
+        _tool_round("c2", "dungeon_list_sprites", '{"room":"0x59"}'),
+        _text_round("Inspected; write skipped."),
+    ])
+    engine = ChatEngine(provider=provider, bridge=bridge, permission_hook=deny_writes)
+    events = [e async for e in engine.chat("inspect", "m", max_rounds=6)]
+    done = next(e for e in events if isinstance(e, DoneEvent))
+    _assert([c[0] for c in bridge.calls] == ["dungeon_list_sprites"], f"denied tool executed: {bridge.calls}")
+    _assert(done.denied_tool_calls == 1 and done.stop_reason == "denied", f"denial telemetry wrong: {done.stop_reason}/{done.denied_tool_calls}")
+    _assert("".join(e.text for e in events if isinstance(e, TextEvent)) == "Inspected; write skipped.", "model did not recover after denial")
+    return {"denied": done.denied_tool_calls}
+
+
+async def _eval_deferred_tools_composite() -> dict[str, Any]:
+    from core.deferred_tools import DeferredToolBridge
+
+    class InnerBridge(_RoomBridge):
+        _TOOLS = ("dungeon_list_sprites", "dungeon_list_objects")
+
+        def get_openai_tools(self) -> list[dict]:
+            tools = super().get_openai_tools()
+            for t in tools:
+                if t["function"]["name"] == "dungeon_list_objects":
+                    t["function"]["description"] = "List all objects in a dungeon room."
+            return tools
+
+    deferred = DeferredToolBridge(InnerBridge(), core=["dungeon_list_sprites"])
+    composite = CompositeBridge([ReadOnlyBridge(deferred)])
+    before = {t["function"]["name"] for t in composite.get_openai_tools()}
+    _assert("tool_search" in before and "dungeon_list_sprites" in before, f"missing core tools: {before}")
+    _assert("dungeon_list_objects" not in before, "deferred tool exposed before tool_search")
+    found = json.loads(await composite.call_tool("tool_search", {"query": "objects"}))
+    _assert("dungeon_list_objects" in found.get("revealed", []), f"tool_search failed to reveal: {found}")
+    after = {t["function"]["name"] for t in composite.get_openai_tools()}
+    _assert("dungeon_list_objects" in after, "revealed tool missing from composite schema")
+    _assert(composite.get_tool_server("dungeon_list_objects") == "z3ed", "revealed tool lost server attribution")
+    return {"before": len(before), "after": len(after)}
+
+
+async def _eval_runtime_caps() -> dict[str, Any]:
+    from app.shared_runtime import resolve_keep_tool_round_reasoning, resolve_max_tool_result
+
+    local = ModelConfig(name="local", model_id="m", provider="studio", context_budget=0)
+    bounded = ModelConfig(name="bounded", model_id="m", provider="openai", context_budget=24576)
+    cloud = ModelConfig(name="cloud", model_id="m", provider="anthropic", context_budget=0)
+    _assert(resolve_max_tool_result(local) == 12000, "local models must cap tool results at 12k")
+    _assert(resolve_max_tool_result(bounded) == 12000, "bounded-context models must cap tool results")
+    _assert(resolve_max_tool_result(cloud) == 0, "unbounded cloud models must not cap tool results")
+    _assert(resolve_keep_tool_round_reasoning(local) is False, "local models must drop old tool-round reasoning")
+    _assert(resolve_keep_tool_round_reasoning(cloud) is True, "cloud models keep tool-round reasoning")
+    override = ModelConfig(name="o", model_id="m", provider="studio", keep_tool_round_reasoning=True)
+    _assert(resolve_keep_tool_round_reasoning(override) is True, "explicit override must win")
+    return {"checks": 6}
+
+
 _RUNNERS = {
     "registry_oracle_family": _eval_registry_oracle_family,
     "registry_aliases": _eval_registry_aliases,
@@ -586,13 +837,44 @@ _RUNNERS = {
     "headless_sampling_sigint": _eval_headless_sampling_sigint,
     "engine_native_tool_gate": _eval_engine_native_tool_gate,
     "workbench_rpc_dispatch": _eval_workbench_rpc_dispatch,
+    "engine_duplicate_tool_guard": _eval_engine_duplicate_tool_guard,
+    "engine_empty_reply_recovery": _eval_engine_empty_reply_recovery,
+    "tool_result_truncation": _eval_tool_result_truncation,
+    "readonly_write_gate": _eval_readonly_write_gate,
+    "engine_permission_denial": _eval_engine_permission_denial,
+    "deferred_tools_composite": _eval_deferred_tools_composite,
+    "runtime_caps": _eval_runtime_caps,
 }
 
 
-async def run_offline_eval(pack_path: Path) -> dict[str, Any]:
-    rows = load_eval_pack(pack_path)
+def select_rows(
+    rows: list[dict[str, Any]],
+    *,
+    categories: list[str] | None = None,
+    ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Filter eval rows by exact category and/or id substring; raise if nothing matches."""
+    selected = rows
+    if categories:
+        wanted = set(categories)
+        selected = [r for r in selected if str(r.get("category") or "uncategorized") in wanted]
+    if ids:
+        selected = [r for r in selected if any(token in str(r["id"]) for token in ids)]
+    if not selected:
+        raise ValueError(f"no eval rows match categories={categories or []} ids={ids or []}")
+    return selected
+
+
+async def run_offline_eval(
+    pack_path: Path,
+    *,
+    categories: list[str] | None = None,
+    ids: list[str] | None = None,
+) -> dict[str, Any]:
+    rows = select_rows(load_eval_pack(pack_path), categories=categories, ids=ids)
     results: list[dict[str, Any]] = []
     by_category: dict[str, dict[str, int]] = {}
+    wall_start = time.perf_counter()
     for row in rows:
         row_id = str(row["id"])
         category = str(row.get("category") or "uncategorized")
@@ -600,24 +882,39 @@ async def run_offline_eval(pack_path: Path) -> dict[str, Any]:
         runner = _RUNNERS.get(kind)
         bucket = by_category.setdefault(category, {"passed": 0, "total": 0})
         bucket["total"] += 1
+        base = {"id": row_id, "category": category, "kind": kind, "description": str(row.get("description") or "")}
         if runner is None:
-            results.append({"id": row_id, "category": category, "kind": kind, "passed": False, "error": f"Unknown eval kind: {kind}"})
+            results.append({**base, "passed": False, "duration_s": 0.0, "error": f"Unknown eval kind: {kind}"})
             continue
+        started = time.perf_counter()
         try:
             detail = await runner()
             bucket["passed"] += 1
-            results.append({"id": row_id, "category": category, "kind": kind, "passed": True, "detail": detail})
+            results.append({**base, "passed": True, "duration_s": round(time.perf_counter() - started, 4), "detail": detail})
         except Exception as exc:
-            results.append({"id": row_id, "category": category, "kind": kind, "passed": False, "error": f"{exc.__class__.__name__}: {exc}"})
+            tb = traceback.extract_tb(exc.__traceback__)
+            where = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
+            results.append({
+                **base,
+                "passed": False,
+                "duration_s": round(time.perf_counter() - started, 4),
+                "error": f"{exc.__class__.__name__}: {exc}",
+                "location": where,
+            })
 
     passed = sum(1 for r in results if r["passed"])
     total = len(results)
+    durations = [float(r["duration_s"]) for r in results]
     return {
         "pack": str(pack_path),
         "passed": passed,
         "total": total,
         "pass_rate": (passed / total) if total else 0.0,
         "categories": by_category,
+        "timing": {
+            "wall_s": round(time.perf_counter() - wall_start, 4),
+            "slowest_s": round(max(durations), 4) if durations else 0.0,
+        },
         "results": results,
     }
 
@@ -663,18 +960,35 @@ async def _amain(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     parser.add_argument("--live", action="store_true", help="Also run non-destructive live host probes.")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON report output path.")
+    parser.add_argument("--category", action="append", default=None, help="Only run rows in this category (repeatable).")
+    parser.add_argument("--id", dest="ids", action="append", default=None, help="Only run rows whose id contains this text (repeatable).")
+    parser.add_argument("--list", dest="list_only", action="store_true", help="List eval rows (id, category, kind) and exit.")
     parser.add_argument("--fail-under", type=float, default=1.0, help="Minimum offline pass rate required (default 1.0).")
     args = parser.parse_args(argv)
 
-    offline = await run_offline_eval(args.pack.expanduser().resolve())
+    pack_path = args.pack.expanduser().resolve()
+    if args.list_only:
+        for row in select_rows(load_eval_pack(pack_path), categories=args.category, ids=args.ids):
+            print(f"{row['id']}\t{row.get('category') or 'uncategorized'}\t{row['kind']}")
+        return 0
+
+    try:
+        offline = await run_offline_eval(pack_path, categories=args.category, ids=args.ids)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     report: dict[str, Any] = {"offline": offline}
 
-    print(f"z3cli harness eval (offline): {offline['passed']}/{offline['total']} ({offline['pass_rate'] * 100:.1f}%)")
+    print(
+        f"z3cli harness eval (offline): {offline['passed']}/{offline['total']} "
+        f"({offline['pass_rate'] * 100:.1f}%) in {offline['timing']['wall_s']:.2f}s"
+    )
     for category, counts in sorted(offline["categories"].items()):
         print(f"  - {category}: {counts['passed']}/{counts['total']}")
     for row in offline["results"]:
         if not row["passed"]:
-            print(f"  FAIL [{row['id']}] {row.get('error', '')}", file=sys.stderr)
+            loc = f" ({row['location']})" if row.get("location") else ""
+            print(f"  FAIL [{row['id']}] {row.get('error', '')}{loc}", file=sys.stderr)
 
     live_failed = False
     if args.live:

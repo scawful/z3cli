@@ -381,15 +381,17 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
             },
         ]), patch("app.shared_runtime.loaded_models", return_value=[]):
             params = build_ready_params(state)
+            # Keep the advanced catalog lookup inside the patch scope so it never
+            # probes a real LM Studio instance on 127.0.0.1:1234.
+            advanced_names = [
+                str(item["name"]) for item in model_catalog_infos(state, include_advanced=True)
+            ]
 
         self.assertEqual(
             [str(item["name"]) for item in params["model_catalog"]],
             ["oracle"],
         )
-        self.assertEqual(
-            [str(item["name"]) for item in model_catalog_infos(state, include_advanced=True)],
-            ["oracle", "qwen3-oracle-14b"],
-        )
+        self.assertEqual(advanced_names, ["oracle", "qwen3-oracle-14b"])
         self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle"])
 
     def test_build_ready_params_hides_internal_spawn_only_entries_from_catalog(self) -> None:

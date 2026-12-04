@@ -41,12 +41,12 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
             EvalSuiteSpec(
                 id: "z3cli-harness-offline",
                 name: "z3cli Harness Eval (Offline)",
-                description: "Tests z3cli registry aliases, AFS skills bridge, frontier CLI bridge, and workbench RPC offline.",
+                description: "Tests z3cli registry aliases, AFS skills bridge, frontier CLI bridge, workbench RPC, engine reliability (duplicate-call guard, empty-reply recovery), safety gates, and context budgeting offline.",
                 runnerMode: .z3cliHarnessEval,
                 pythonExecutable: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
                 scriptPath: "/Users/scawful/src/hobby/z3cli/scripts/run_z3cli_harness_eval.py",
                 workingDirectory: "/Users/scawful/src/hobby/z3cli",
-                totalCases: 18
+                totalCases: 22
             ),
             EvalSuiteSpec(
                 id: "oracle-coordinator-v1",

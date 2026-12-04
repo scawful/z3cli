@@ -185,4 +185,40 @@ final class HarnessAndEvalTests: XCTestCase {
         XCTAssertEqual(offlineRec.passRate, 1.0, accuracy: 0.001)
         XCTAssertEqual(offlineRec.categories.first?.name, "afs_skills_bridge")
     }
+
+    func testParsesHarnessRunnerTimingAndFailureReason() {
+        let suites = EvalSuiteSpec.builtInSuites()
+        let json = Data("""
+        {
+          "offline": {
+            "passed": 1,
+            "total": 2,
+            "pass_rate": 0.5,
+            "categories": {"safety_gates": {"passed": 1, "total": 2}},
+            "timing": {"wall_s": 0.68, "slowest_s": 0.41},
+            "results": [
+              {"id": "h_safe_readonly_gate_01", "category": "safety_gates", "kind": "readonly_write_gate", "passed": true, "duration_s": 0.0123, "detail": {"blocked": 1}},
+              {"id": "h_eng_permission_denial_01", "category": "safety_gates", "kind": "engine_permission_denial", "passed": false, "duration_s": 0.41, "error": "AssertionError: denied tool executed", "location": "run_z3cli_harness_eval.py:612"}
+            ]
+          }
+        }
+        """.utf8)
+        let rec = EvalRunRecord.parseReportJSON(
+            json,
+            suite: suites[0],
+            harnessName: "z3cli",
+            endpointURL: "offline",
+            modelName: "z3cli-offline",
+            dryRun: false,
+            exitCode: 1,
+            fallbackWallSeconds: 9.0,
+            reportPath: "/tmp/harness.json"
+        )
+        XCTAssertEqual(rec.wallSeconds, 0.68, accuracy: 0.001)
+        XCTAssertEqual(rec.taskRows.count, 2)
+        XCTAssertEqual(rec.taskRows[0].durationSeconds ?? 0, 0.0123, accuracy: 0.0001)
+        XCTAssertNil(rec.taskRows[0].failureReason)
+        XCTAssertEqual(rec.taskRows[1].failureReason, "AssertionError: denied tool executed")
+        XCTAssertEqual(rec.taskRows[1].category, "safety_gates")
+    }
 }

@@ -1008,7 +1008,8 @@ model_id = "oracle-pro"
         self.assertIn("/lsp-context [mode]", output)
         self.assertIn("/unload [name|all]", output)
         self.assertIn("oracle-pro", output)
-        self.assertIn("manual-heavy model", output)
+        # Rich hard-wraps at the console width; compare on collapsed whitespace.
+        self.assertIn("manual-heavy model", " ".join(output.split()))
 
     async def test_oracle_tips_command_prints_local_oracle_cheat_sheet(self) -> None:
         state = _state()

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -17,11 +18,64 @@ class Z3cliHarnessEvalTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_eval_pack_passes_completely_offline(self) -> None:
         report = await harness_eval.run_offline_eval(harness_eval.DEFAULT_PACK)
         self.assertEqual(report["passed"], report["total"], msg=json.dumps(report["results"], indent=2))
-        self.assertGreaterEqual(report["total"], 14)
+        self.assertGreaterEqual(report["total"], 22)
         self.assertEqual(report["pass_rate"], 1.0)
         self.assertIn("frontier_cli_subagent", report["categories"])
         self.assertIn("afs_skills_bridge", report["categories"])
         self.assertIn("workbench_rpc", report["categories"])
+        for category in ("engine_reliability", "safety_gates", "context_budget", "tool_routing"):
+            self.assertIn(category, report["categories"])
+
+    async def test_report_has_per_task_timing_for_eval_lab(self) -> None:
+        report = await harness_eval.run_offline_eval(harness_eval.DEFAULT_PACK)
+        self.assertGreater(report["timing"]["wall_s"], 0.0)
+        for row in report["results"]:
+            self.assertIsInstance(row["duration_s"], float, msg=row["id"])
+            self.assertTrue(row["description"], msg=row["id"])
+
+    async def test_category_and_id_filters_narrow_the_run(self) -> None:
+        by_cat = await harness_eval.run_offline_eval(harness_eval.DEFAULT_PACK, categories=["safety_gates"])
+        self.assertEqual(set(by_cat["categories"]), {"safety_gates"})
+        self.assertEqual(by_cat["total"], 2)
+        by_id = await harness_eval.run_offline_eval(harness_eval.DEFAULT_PACK, ids=["dup_tool_guard"])
+        self.assertEqual([r["id"] for r in by_id["results"]], ["h_eng_dup_tool_guard_01"])
+        with self.assertRaises(ValueError):
+            harness_eval.select_rows(harness_eval.load_eval_pack(harness_eval.DEFAULT_PACK), ids=["no-such-row"])
+
+    async def test_failing_eval_reports_error_location_and_duration(self) -> None:
+        async def boom() -> dict:
+            raise AssertionError("synthetic failure")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "pack.jsonl"
+            pack.write_text('{"id":"x1","category":"c","kind":"boom"}\n', encoding="utf-8")
+            original = dict(harness_eval._RUNNERS)
+            harness_eval._RUNNERS["boom"] = boom
+            try:
+                report = await harness_eval.run_offline_eval(pack)
+            finally:
+                harness_eval._RUNNERS.clear()
+                harness_eval._RUNNERS.update(original)
+        row = report["results"][0]
+        self.assertFalse(row["passed"])
+        self.assertIn("synthetic failure", row["error"])
+        self.assertTrue(row["location"].startswith("test_z3cli_harness_eval.py:"), msg=row["location"])
+        self.assertIn("duration_s", row)
+
+    def test_every_pack_kind_has_a_runner_and_swift_total_matches(self) -> None:
+        rows = harness_eval.load_eval_pack(harness_eval.DEFAULT_PACK)
+        ids = [r["id"] for r in rows]
+        self.assertEqual(len(ids), len(set(ids)), msg="duplicate eval ids")
+        for row in rows:
+            self.assertIn(row["kind"], harness_eval._RUNNERS, msg=row["id"])
+        swift = (
+            Path(__file__).resolve().parents[1]
+            / "ios/ZeldaRemoteCore/Sources/ZeldaRemoteCore/EvalSuiteModels.swift"
+        ).read_text(encoding="utf-8")
+        marker = swift.index('id: "z3cli-harness-offline"')
+        match = re.search(r"totalCases:\s*(\d+)", swift[marker:])
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match.group(1)), len(rows), msg="Swift EvalSuiteSpec.totalCases drifted from the eval pack")
 
     def test_load_eval_pack_rejects_malformed_row(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
