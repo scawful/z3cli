@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, Union, get_args, get_origin, get_type_hints, is_typeddict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, Union, get_args, get_origin, get_type_hints, is_typeddict
+
+if TYPE_CHECKING:
+    from app.verify import VerificationSummary
 
 
 MessageRole = Literal["user", "assistant", "system", "tool"]
@@ -377,6 +380,28 @@ class ToolReviewRequestParams(TypedDict):
     decision: NotRequired[Literal["accept", "reject"]]
 
 
+class VerificationCommandResult(TypedDict):
+    command: str
+    kind: str
+    ok: bool
+    skipped: bool
+    exit_code: int | None
+    duration_ms: int
+    output: str
+    assertions: list[dict[str, Any]]
+    screenshot_path: str | None
+    visual: dict[str, Any] | None
+
+
+class VerificationResultParams(TypedDict):
+    # Emitted after accepted writes. `ok` is false when any non-skipped step failed.
+    review_id: str
+    name: str
+    server: str
+    ok: bool
+    results: list[VerificationCommandResult]
+
+
 class ContextCompactedParams(TypedDict):
     summary: str
     replaced: int
@@ -447,6 +472,7 @@ NotificationParams = (
     | ReadyParams
     | ToolPermissionRequestParams
     | ToolReviewRequestParams
+    | VerificationResultParams
     | ContextCompactedParams
     | SubagentStartParams
     | SubagentTextParams
@@ -684,6 +710,36 @@ def tool_review_request_params(
     return payload
 
 
+def verification_result_params(
+    *,
+    review_id: str,
+    name: str,
+    server: str,
+    summary: "VerificationSummary",
+) -> VerificationResultParams:
+    results: list[VerificationCommandResult] = []
+    for item in summary.to_payload():
+        results.append({
+            "command": str(item["command"]),
+            "kind": str(item["kind"]),
+            "ok": bool(item["ok"]),
+            "skipped": bool(item["skipped"]),
+            "exit_code": item["exit_code"],
+            "duration_ms": int(item["duration_ms"]),
+            "output": str(item["output"]),
+            "assertions": list(item["assertions"]),
+            "screenshot_path": item["screenshot_path"],
+            "visual": item["visual"],
+        })
+    return {
+        "review_id": review_id,
+        "name": name,
+        "server": server,
+        "ok": summary.passed,
+        "results": results,
+    }
+
+
 def context_compacted_params(
     *,
     summary: str,
@@ -819,6 +875,7 @@ NOTIFICATION_METHOD_TYPES: dict[str, tuple[str, type[TypedDict] | None]] = {
     "tool/permission_request": ("ToolPermissionNotification", ToolPermissionRequestParams),
     "context/compacted": ("ContextCompactedNotification", ContextCompactedParams),
     "tool/review_request": ("ToolReviewNotification", ToolReviewRequestParams),
+    "verification/result": ("VerificationResultNotification", VerificationResultParams),
     "subagent/start": ("SubagentStartNotification", SubagentStartParams),
     "subagent/text": ("SubagentTextNotification", SubagentTextParams),
     "subagent/thinking": ("SubagentThinkingNotification", SubagentThinkingParams),

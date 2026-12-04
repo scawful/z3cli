@@ -554,6 +554,11 @@ export interface ToolReviewNotification extends JsonRpcNotification {
   params: ToolReviewRequestParams;
 }
 
+export interface VerificationResultNotification extends JsonRpcNotification {
+  method: "verification/result";
+  params: VerificationResultParams;
+}
+
 export interface SubagentStartNotification extends JsonRpcNotification {
   method: "subagent/start";
   params: SubagentStartParams;
@@ -606,6 +611,7 @@ export type BackendEvent =
   | ToolPermissionNotification
   | ContextCompactedNotification
   | ToolReviewNotification
+  | VerificationResultNotification
   | SubagentStartNotification
   | SubagentTextNotification
   | SubagentThinkingNotification

@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import shutil
 import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.visual_baseline import VisualBaselineStore
 from core.tool_bridge import ToolBridge
 
 
@@ -18,6 +20,12 @@ OUTPUT_CHAR_LIMIT = 1200
 DEFAULT_ASM_LINT_TIMEOUT_S = 45.0
 DEFAULT_ASM_SMOKE_TIMEOUT_S = 60.0
 DEFAULT_ASM_SMOKE_FRAMES = 30
+DEFAULT_ASM_BUILD_TIMEOUT_S = 120.0
+DEFAULT_BUILD_OUTPUT = Path("build") / "z3studio_verify.sfc"
+VERIFY_KIND_BUILD = "build"
+VERIFY_KIND_LINT = "lint"
+VERIFY_KIND_SMOKE = "smoke"
+VERIFY_KIND_CHECK = "check"
 _ASM_LINT_SUFFIXES = {".asm", ".inc", ".s"}
 _ASM_RELATED_SUFFIXES = _ASM_LINT_SUFFIXES | {".cfg", ".ld", ".lds", ".link"}
 _ASM_RELATED_FILENAMES = {"z3dk.toml", "build_rom.sh", "build-rom.sh"}
@@ -35,6 +43,8 @@ class VerificationCommand:
     tool_name: str | None = None
     arguments: dict[str, Any] = field(default_factory=dict)
     label: str | None = None
+    kind: str = VERIFY_KIND_CHECK
+    output_path: Path | None = None
 
     @property
     def display(self) -> str:
@@ -53,6 +63,25 @@ class VerificationResult:
     exit_code: int | None
     output: str
     duration_ms: int
+    kind: str = VERIFY_KIND_CHECK
+    skipped: bool = False
+    assertions: list[dict[str, Any]] = field(default_factory=list)
+    screenshot_path: str | None = None
+    visual: dict[str, Any] | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "command": self.command,
+            "kind": self.kind,
+            "ok": self.ok,
+            "skipped": self.skipped,
+            "exit_code": self.exit_code,
+            "duration_ms": self.duration_ms,
+            "output": _collapse_output(self.output) if self.output else "",
+            "assertions": list(self.assertions),
+            "screenshot_path": self.screenshot_path,
+            "visual": self.visual,
+        }
 
 
 @dataclass
@@ -60,17 +89,44 @@ class VerificationSummary:
     commands: list[str]
     results: list[VerificationResult]
 
+    @property
+    def passed(self) -> bool:
+        return all(result.ok or result.skipped for result in self.results)
+
+    def to_payload(self) -> list[dict[str, Any]]:
+        return [result.to_payload() for result in self.results]
+
     def render(self) -> str:
         if not self.results:
             return ""
         lines = ["Verification:"]
         for result in self.results:
-            status = "ok" if result.ok else "failed"
+            if result.skipped:
+                status = "skipped"
+            else:
+                status = "ok" if result.ok else "failed"
             code = "" if result.exit_code is None else f" exit {result.exit_code}"
             lines.append(f"- {status} `{result.command}` ({result.duration_ms}ms{code})")
             if result.output:
                 lines.append(_indent(_collapse_output(result.output)))
+            if result.visual:
+                lines.append(_indent(_render_visual(result.visual)))
         return "\n".join(lines)
+
+
+def _render_visual(visual: dict[str, Any]) -> str:
+    status = str(visual.get("status", "unknown"))
+    if status == "error":
+        return f"visual: error ({visual.get('error', 'unknown')})"
+    if status == "baseline_created":
+        return "visual: baseline created for this scenario"
+    fraction = visual.get("changed_fraction")
+    pct = f"{float(fraction) * 100:.2f}%" if isinstance(fraction, (int, float)) else "n/a"
+    text = f"visual: {status}, {pct} of pixels changed"
+    diff_path = visual.get("diff_path")
+    if diff_path:
+        text += f" (diff: {diff_path})"
+    return text
 
 
 def _indent(text: str) -> str:
@@ -103,6 +159,14 @@ class AsmVerificationConfig:
     emit_targets: tuple[str, ...] = ()
     lint_timeout_s: float = DEFAULT_ASM_LINT_TIMEOUT_S
     smoke_timeout_s: float = DEFAULT_ASM_SMOKE_TIMEOUT_S
+    # Build step. Only runs when explicitly configured: build_argv is an
+    # arbitrary command; asar_entry runs `asar <entry> <build_output>` if the
+    # asar binary is on PATH. Nothing is inferred from the workspace, so a
+    # user's ROM build script never runs without opt-in.
+    build_argv: tuple[str, ...] = ()
+    asar_entry: str | None = None
+    build_output: str | None = None
+    build_timeout_s: float = DEFAULT_ASM_BUILD_TIMEOUT_S
 
 
 def _parse_json_output(text: str) -> dict[str, Any] | list[Any] | None:
@@ -197,6 +261,10 @@ def _load_asm_verification_config(workspace: Path) -> AsmVerificationConfig | No
             emit_targets=_coerce_str_list(payload.get("emit_targets")),
             lint_timeout_s=_coerce_float(payload.get("lint_timeout_s"), DEFAULT_ASM_LINT_TIMEOUT_S),
             smoke_timeout_s=_coerce_float(payload.get("smoke_timeout_s"), DEFAULT_ASM_SMOKE_TIMEOUT_S),
+            build_argv=_coerce_str_list(payload.get("build_argv")),
+            asar_entry=str(payload.get("asar_entry") or "").strip() or None,
+            build_output=str(payload.get("build_output") or "").strip() or None,
+            build_timeout_s=_coerce_float(payload.get("build_timeout_s"), DEFAULT_ASM_BUILD_TIMEOUT_S),
         )
     return None
 
@@ -254,6 +322,53 @@ def _build_smoke_label(workspace: Path, patch_path: Path, config: AsmVerificatio
     return " ".join(parts)
 
 
+def _select_build_commands(workspace: Path, changed_files: list[Path]) -> list[VerificationCommand]:
+    """Build step that gates the ASM smoke test. Only configured builds are run."""
+    if not any(_is_asm_related(path) for path in changed_files):
+        return []
+    config = _load_asm_verification_config(workspace) or AsmVerificationConfig()
+    if config.build_argv:
+        argv = list(config.build_argv)
+        return [VerificationCommand(
+            argv=argv,
+            cwd=workspace,
+            timeout_s=config.build_timeout_s,
+            kind=VERIFY_KIND_BUILD,
+            label="build " + " ".join(shlex.quote(part) for part in argv),
+        )]
+    if config.asar_entry:
+        entry = _resolve_workspace_path(workspace, config.asar_entry)
+        if entry is None or not entry.is_file() or shutil.which("asar") is None:
+            return []
+        output = _resolve_workspace_path(workspace, config.build_output) or (workspace / DEFAULT_BUILD_OUTPUT)
+        argv = ["asar", str(entry), str(output)]
+        return [VerificationCommand(
+            argv=argv,
+            cwd=workspace,
+            timeout_s=config.build_timeout_s,
+            kind=VERIFY_KIND_BUILD,
+            label="asar " + " ".join(shlex.quote(_display_path(workspace, Path(part))) for part in argv[1:]),
+            output_path=output,
+        )]
+    return []
+
+
+def _smoke_scenario_key(command: VerificationCommand) -> str:
+    patch = str(command.arguments.get("patch_path") or "patch")
+    scenario = str(command.arguments.get("scenario") or "scenario")
+    return f"{Path(patch).stem}__{scenario}"
+
+
+def _smoke_payload_fields(output: str) -> tuple[str | None, list[dict[str, Any]]]:
+    payload = _parse_json_output(output)
+    if not isinstance(payload, dict):
+        return None, []
+    screenshot = payload.get("screenshot_path")
+    assertions = payload.get("assertions")
+    rows = [item for item in assertions if isinstance(item, dict)] if isinstance(assertions, list) else []
+    return (str(screenshot) if isinstance(screenshot, str) and screenshot else None), rows
+
+
 def _select_asm_verification_commands(
     workspace: Path,
     changed_files: list[Path],
@@ -302,6 +417,7 @@ def _select_asm_verification_commands(
                 tool_name="z3asm_lint",
                 arguments=arguments,
                 label=_build_lint_label(workspace, target),
+                kind=VERIFY_KIND_LINT,
             ))
 
     smoke_target: Path | None = None
@@ -335,6 +451,7 @@ def _select_asm_verification_commands(
             tool_name="asm_patch_test",
             arguments=arguments,
             label=_build_smoke_label(workspace, smoke_target, config),
+            kind=VERIFY_KIND_SMOKE,
         ))
     return commands
 
@@ -375,6 +492,9 @@ def select_verification_commands(
                 timeout_s=45.0,
             ))
 
+    # Build runs first so a broken build skips the smoke test instead of
+    # reporting misleading emulator failures.
+    commands.extend(_select_build_commands(workspace, changed_files))
     commands.extend(_select_asm_verification_commands(
         workspace,
         changed_files,
@@ -393,6 +513,22 @@ def select_verification_commands(
     return deduped
 
 
+def _compare_smoke_screenshot(
+    workspace: Path,
+    scenario_key: str,
+    screenshot_path: str,
+    *,
+    advance: bool,
+) -> dict[str, Any]:
+    source = Path(screenshot_path)
+    if not source.is_file():
+        return {"status": "error", "error": f"screenshot not found: {screenshot_path}"}
+    try:
+        return VisualBaselineStore(workspace).compare(scenario_key, source, advance=advance)
+    except Exception as exc:  # the diff is advisory; never fail the verification run on it
+        return {"status": "error", "error": str(exc)}
+
+
 async def run_verification_hooks(
     workspace: Path,
     changed_files: list[Path],
@@ -407,8 +543,36 @@ async def run_verification_hooks(
         rom_path=rom_path,
     )
     results: list[VerificationResult] = []
+    build_failed = False
 
     for command in commands:
+        if command.kind == VERIFY_KIND_SMOKE and build_failed:
+            results.append(VerificationResult(
+                command=command.display,
+                cwd=str(command.cwd),
+                ok=False,
+                exit_code=None,
+                output="Skipped because the build step failed.",
+                duration_ms=0,
+                kind=command.kind,
+                skipped=True,
+            ))
+            continue
+        if command.output_path is not None:
+            try:
+                command.output_path.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                results.append(VerificationResult(
+                    command=command.display,
+                    cwd=str(command.cwd),
+                    ok=False,
+                    exit_code=None,
+                    output=f"Could not create build output directory: {exc}",
+                    duration_ms=0,
+                    kind=command.kind,
+                ))
+                build_failed = True
+                continue
         started = time.perf_counter()
         output = ""
         exit_code: int | None = None
@@ -456,6 +620,20 @@ async def run_verification_hooks(
                 exit_code = None if proc is None else proc.returncode
                 ok = False
         duration_ms = int((time.perf_counter() - started) * 1000)
+        if command.kind == VERIFY_KIND_BUILD and not ok:
+            build_failed = True
+        screenshot_path: str | None = None
+        assertions: list[dict[str, Any]] = []
+        visual: dict[str, Any] | None = None
+        if command.kind == VERIFY_KIND_SMOKE and command.tool_name is not None:
+            screenshot_path, assertions = _smoke_payload_fields(output)
+            if screenshot_path:
+                visual = _compare_smoke_screenshot(
+                    workspace,
+                    _smoke_scenario_key(command),
+                    screenshot_path,
+                    advance=ok,
+                )
         results.append(VerificationResult(
             command=command.display,
             cwd=str(command.cwd),
@@ -463,6 +641,10 @@ async def run_verification_hooks(
             exit_code=exit_code,
             output=output,
             duration_ms=duration_ms,
+            kind=command.kind,
+            assertions=assertions,
+            screenshot_path=screenshot_path,
+            visual=visual,
         ))
 
     return VerificationSummary(

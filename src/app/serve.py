@@ -38,6 +38,7 @@ from app.ipc_schema import (
     subagent_tool_call_params,
     subagent_tool_result_params,
     tool_permission_request_params,
+    verification_result_params,
     tool_review_request_params,
 )
 from core.config import (
@@ -1268,6 +1269,13 @@ class ServeState:
         except Exception as exc:
             return result + f"\n\n[Filesystem diff accepted by {decided_by}. Verification failed to run: {exc}]"
 
+        if verification.results:
+            self.sink.notify("verification/result", verification_result_params(
+                review_id=review.review_id,
+                name=tool_name,
+                server=server,
+                summary=verification,
+            ))
         rendered = verification.render()
         if not rendered:
             return result + f"\n\n[Filesystem diff accepted by {decided_by}.]"

@@ -26,6 +26,7 @@ from core.config import (
     load_project_context,
 )
 from core.router import route_message
+from core.task_router import route_task
 from core.tool_bridge import CompositeBridge, ToolBridge
 from core.tool_adapters import ADAPTER_REGISTRY
 from app.tooling import build_capability_bridges
@@ -36,8 +37,10 @@ DEFAULT_ACTIVE_MODEL = "oracle"
 DEFAULT_ORACLE_MAIN_MODEL = "oracle"
 ORACLE_MAIN_MODE = "oracle"
 ORCHESTRATOR_MODE = "orchestrator"
+# Frontier planner for planning and review turns; local Oracle specialists for ASM and domain turns.
+HYBRID_MODE = "hybrid"
 LEGACY_MODE_ALIASES = {"switchhook": ORACLE_MAIN_MODE, "oracle-main": ORACLE_MAIN_MODE}
-VISIBLE_MODES = ("manual", ORACLE_MAIN_MODE, ORCHESTRATOR_MODE, "broadcast")
+VISIBLE_MODES = ("manual", ORACLE_MAIN_MODE, ORCHESTRATOR_MODE, HYBRID_MODE, "broadcast")
 VALID_MODES = set(VISIBLE_MODES) | set(LEGACY_MODE_ALIASES)
 # Preferred orchestrator models in priority order — first one available wins
 DEFAULT_ORCHESTRATOR_CANDIDATES = ("claude-sonnet", "claude-opus", "gpt-4o", "orchestrator")
@@ -3179,6 +3182,15 @@ def resolve_targets_with_reason(
         # No cloud orchestrator configured — fall back to the active model
         # (which will still benefit from subagent tools being being enabled)
         return [fallback], [decision_for(fallback, "orchestrator-fallback")]
+
+    if normalized_mode == HYBRID_MODE:
+        planner = orchestrator_model if orchestrator_model in models else (default_orchestrator_model(models) or "")
+        route = route_task(prompt, models=models, planner=planner)
+        if route.ok and route.target in models:
+            target = models[route.target]
+            return [target], [decision_for(target, route.reason)]
+        # No planner and no specialist: keep the active model rather than failing the turn.
+        return [fallback], [decision_for(fallback, f"{route.reason}; active-model")]
 
     if normalized_mode == "broadcast":
         targets = [models[name] for name in broadcast_models if name in models]
