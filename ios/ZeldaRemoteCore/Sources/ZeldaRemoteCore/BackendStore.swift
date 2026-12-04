@@ -27,6 +27,8 @@ public final class BackendStore: ObservableObject {
     @Published public private(set) var permissionMode: ZRPermissionMode = .manual
     @Published public private(set) var checkpoints: [ZRCheckpoint] = []
     @Published public private(set) var usage: ZRUsageSnapshot = .empty
+    /// Model that took the most recent mode-driven turn (orchestrator or hybrid), if any.
+    @Published public private(set) var lastRouting: ZRRoutingDecision?
     /// Most recent verification runs after accepted writes, newest last.
     @Published public private(set) var verificationRuns: [ZRVerificationRun] = []
     static let maxVerificationRuns = 20
@@ -214,6 +216,7 @@ public final class BackendStore: ObservableObject {
         subagentRuns.removeAll()
         toolEvents.removeAll()
         verificationRuns.removeAll()
+        lastRouting = nil
         reviewHistory.removeAll()
         streamingContent = ""
         streamingThinking = ""
@@ -505,6 +508,10 @@ public final class BackendStore: ObservableObject {
             if !review.isAutoDecided {
                 pendingReview = review
             }
+        case .routingDecision:
+            guard let decision = ZRRoutingDecision.from(params: params) else { return }
+            lastRouting = decision
+            addSystemMessage(decision.summary)
         case .verificationResult:
             guard let run = ZRVerificationRun.from(params: params) else { return }
             verificationRuns.append(run)

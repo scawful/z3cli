@@ -256,3 +256,45 @@ final class HybridProfileTests: XCTestCase {
         XCTAssertEqual(untouched.count, saved.count, "a deleted built-in must not come back after seeding")
     }
 }
+
+@MainActor
+final class RoutingDecisionTests: XCTestCase {
+    func testParsesHybridDecisionAndSummarizesTarget() throws {
+        let decision = try XCTUnwrap(ZRRoutingDecision.from(params: [
+            "request_id": "req-9",
+            "mode": "hybrid",
+            "target": "oracle-mythic",
+            "reason": "hybrid-asm: local specialist",
+        ]))
+        XCTAssertEqual(decision.requestId, "req-9")
+        XCTAssertEqual(decision.summary, "Routed to oracle-mythic (hybrid): hybrid-asm: local specialist")
+    }
+
+    func testEmptyTargetReadsAsNoModelAvailable() throws {
+        let decision = try XCTUnwrap(ZRRoutingDecision.from(params: [
+            "request_id": "req-10",
+            "mode": "hybrid",
+            "target": "",
+            "reason": "hybrid-general: no planner or local specialist",
+        ]))
+        XCTAssertTrue(decision.summary.hasPrefix("No model available (hybrid)"))
+    }
+
+    func testMissingRequestIdOrModeIsRejected() {
+        XCTAssertNil(ZRRoutingDecision.from(params: ["mode": "hybrid", "target": "x"]))
+        XCTAssertNil(ZRRoutingDecision.from(params: ["request_id": "r", "target": "x"]))
+    }
+
+    func testStoreRecordsRoutingAsLastDecisionAndTranscriptLine() {
+        let store = BackendStore()
+        store.ingestNotificationForTesting(.notification(method: "routing/decision", params: [
+            "request_id": "req-11",
+            "mode": "hybrid",
+            "target": "claude-sonnet",
+            "reason": "hybrid-planning: frontier planner",
+        ]))
+        XCTAssertEqual(store.lastRouting?.target, "claude-sonnet")
+        XCTAssertEqual(store.messages.last?.role, "system")
+        XCTAssertTrue(store.messages.last?.content.contains("Routed to claude-sonnet") ?? false)
+    }
+}

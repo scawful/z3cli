@@ -431,3 +431,27 @@ public struct ZRWriteTimelineEvent: Identifiable, Equatable, Sendable {
         return events
     }
 }
+
+/// Which model took a mode-driven turn (orchestrator or hybrid), and the router's reason.
+public struct ZRRoutingDecision: Equatable, Sendable {
+    public let requestId: String
+    public let mode: String
+    public let target: String
+    public let reason: String
+
+    /// One transcript line. An empty target means the router found no model; the reason says why.
+    public var summary: String {
+        target.isEmpty ? "No model available (\(mode)): \(reason)" : "Routed to \(target) (\(mode)): \(reason)"
+    }
+
+    public static func from(params p: [String: Any]) -> ZRRoutingDecision? {
+        guard let requestId = p["request_id"] as? String, let mode = p["mode"] as? String else { return nil }
+        return ZRRoutingDecision(
+            requestId: requestId,
+            mode: mode,
+            target: (p["target"] as? String) ?? "",
+            reason: (p["reason"] as? String) ?? ""
+        )
+    }
+}
+
