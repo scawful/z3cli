@@ -67,7 +67,7 @@ final class HarnessAndEvalTests: XCTestCase {
             "models": [],
             "session_path": "/tmp/session.jsonl",
         ]))
-        XCTAssertEqual(store.connectionState, "ready")
+        XCTAssertEqual(store.connectionState, .ready)
         XCTAssertEqual(store.config?.mode, "orchestrator")
         XCTAssertEqual(store.config?.servers, ["z3dk", "mesen2"])
 
@@ -220,5 +220,78 @@ final class HarnessAndEvalTests: XCTestCase {
         XCTAssertNil(rec.taskRows[0].failureReason)
         XCTAssertEqual(rec.taskRows[1].failureReason, "AssertionError: denied tool executed")
         XCTAssertEqual(rec.taskRows[1].category, "safety_gates")
+    }
+
+    func testConnectionStateAndPermissionWireValues() {
+        XCTAssertTrue(ZRConnectionState.ready.isLive)
+        XCTAssertTrue(ZRConnectionState.connected.isLive)
+        XCTAssertFalse(ZRConnectionState.connecting.isLive)
+        XCTAssertTrue(ZRConnectionState.connecting.isActive)
+        XCTAssertFalse(ZRConnectionState.error.isActive)
+
+        XCTAssertEqual(ToolPermissionDecision.allowOnce.rawValue, "allow-once")
+        XCTAssertEqual(ToolPermissionDecision.allowSession.rawValue, "allow-session")
+        XCTAssertEqual(ToolPermissionDecision.denyOnce.rawValue, "deny-once")
+        XCTAssertEqual(ToolPermissionDecision.denySession.rawValue, "deny-session")
+        XCTAssertTrue(ToolPermissionDecision.allowSession.isAllow)
+        XCTAssertFalse(ToolPermissionDecision.denyOnce.isAllow)
+        XCTAssertTrue(ToolPermissionDecision.denySession.isSticky)
+        XCTAssertFalse(ToolPermissionDecision.allowOnce.isSticky)
+    }
+
+    func testRPCNotificationMethodMapsKnownAndUnknownMethods() {
+        XCTAssertEqual(RPCNotificationMethod(wire: "tool_call"), .toolCall)
+        XCTAssertEqual(RPCNotificationMethod(wire: "tool/permission_request"), .permissionRequest)
+        XCTAssertEqual(RPCNotificationMethod(wire: "subagent/done"), .subagentDone)
+        XCTAssertEqual(RPCNotificationMethod(wire: "future/thing"), .other("future/thing"))
+    }
+
+    func testLegacyBuiltInProfilePathsMigrateToStudioPaths() {
+        var profile = HarnessProfile.builtInDefaults()[0]
+        profile.executablePath = "\(StudioPaths.legacyRepoRoot)/venv/bin/python"
+        profile.workingDirectory = StudioPaths.legacyRepoRoot
+        profile.arguments = ["-m", "z3cli"]
+        let migrated = profile.migratingLegacyPaths()
+        XCTAssertEqual(migrated.executablePath, "\(StudioPaths.repoRoot)/venv/bin/python")
+        XCTAssertEqual(migrated.workingDirectory, StudioPaths.repoRoot)
+
+        var custom = profile
+        custom.isBuiltIn = false
+        XCTAssertEqual(custom.migratingLegacyPaths().workingDirectory, StudioPaths.legacyRepoRoot)
+    }
+
+    func testBuiltInDefaultsUseStudioPaths() {
+        let zeldaProfiles = HarnessProfile.builtInDefaults().filter { $0.kind == .z3cliStdio }
+        XCTAssertFalse(zeldaProfiles.isEmpty)
+        for profile in zeldaProfiles {
+            XCTAssertEqual(profile.executablePath, StudioPaths.pythonExecutable)
+            XCTAssertEqual(profile.workingDirectory, StudioPaths.repoRoot)
+        }
+    }
+
+    func testEvalSuiteTotalCasesCountsPackRows() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("z3studio_pack_\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try """
+        {"id":"a","kind":"x"}
+        {"id":"b","kind":"y"}
+
+        {"id":"c","kind":"z"}
+        """.write(to: tmp, atomically: true, encoding: .utf8)
+
+        let suite = EvalSuiteSpec(
+            id: "pack", name: "Pack", description: "", runnerMode: .z3cliHarnessEval,
+            pythonExecutable: "/usr/bin/python3", scriptPath: "/tmp/x.py", workingDirectory: "/tmp",
+            packPath: tmp.path, declaredCases: 99
+        )
+        XCTAssertEqual(suite.totalCases, 3)
+
+        let missing = EvalSuiteSpec(
+            id: "missing", name: "Missing", description: "", runnerMode: .openAIEndpointEval,
+            pythonExecutable: "/usr/bin/python3", scriptPath: "/tmp/x.py", workingDirectory: "/tmp",
+            packPath: "/nonexistent/pack.jsonl", declaredCases: 16
+        )
+        XCTAssertEqual(missing.totalCases, 16)
     }
 }

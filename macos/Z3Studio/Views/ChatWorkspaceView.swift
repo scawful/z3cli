@@ -14,7 +14,7 @@ struct ChatWorkspaceView: View {
     private let modes = ["manual", "adaptive", "orchestrator", "trace", "debug", "author"]
 
     private var isConnected: Bool {
-        backendStore.connectionState == "ready" || backendStore.connectionState == "connected"
+        backendStore.connectionState.isLive
     }
 
     var body: some View {

@@ -14,7 +14,18 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
     public let pythonExecutable: String
     public let scriptPath: String
     public let workingDirectory: String
-    public let totalCases: Int
+    /// JSONL pack whose non-empty rows are the cases. Counted live, so the UI never drifts from the file.
+    public let packPath: String?
+    /// Fallback used when the pack cannot be read (for example, an external worktree is not checked out).
+    private let declaredCases: Int
+
+    /// Number of cases in the suite. Counted from `packPath` when readable; otherwise the declared fallback.
+    public var totalCases: Int {
+        if let packPath, let counted = Self.countCases(inJSONL: packPath) {
+            return counted
+        }
+        return declaredCases
+    }
 
     public init(
         id: String,
@@ -24,7 +35,8 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
         pythonExecutable: String,
         scriptPath: String,
         workingDirectory: String,
-        totalCases: Int
+        packPath: String? = nil,
+        declaredCases: Int
     ) {
         self.id = id
         self.name = name
@@ -33,7 +45,18 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
         self.pythonExecutable = pythonExecutable
         self.scriptPath = scriptPath
         self.workingDirectory = workingDirectory
-        self.totalCases = totalCases
+        self.packPath = packPath
+        self.declaredCases = declaredCases
+    }
+
+    /// Counts non-empty JSON object rows in a JSONL file. Returns nil when the file is missing.
+    public static func countCases(inJSONL path: String) -> Int? {
+        guard let data = FileManager.default.contents(atPath: path),
+              let text = String(data: data, encoding: .utf8)
+        else { return nil }
+        return text.split(whereSeparator: \.isNewline)
+            .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("{") }
+            .count
     }
 
     public static func builtInSuites() -> [EvalSuiteSpec] {
@@ -43,10 +66,11 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
                 name: "z3cli Harness Eval (Offline)",
                 description: "Tests z3cli registry aliases, AFS skills bridge, frontier CLI bridge, workbench RPC, engine reliability (duplicate-call guard, empty-reply recovery), safety gates, and context budgeting offline.",
                 runnerMode: .z3cliHarnessEval,
-                pythonExecutable: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
-                scriptPath: "/Users/scawful/src/hobby/z3cli/scripts/run_z3cli_harness_eval.py",
-                workingDirectory: "/Users/scawful/src/hobby/z3cli",
-                totalCases: 22
+                pythonExecutable: StudioPaths.pythonExecutable,
+                scriptPath: "\(StudioPaths.repoRoot)/scripts/run_z3cli_harness_eval.py",
+                workingDirectory: StudioPaths.repoRoot,
+                packPath: "\(StudioPaths.repoRoot)/evals/z3cli_harness_eval_v1.jsonl",
+                declaredCases: 22
             ),
             EvalSuiteSpec(
                 id: "oracle-coordinator-v1",
@@ -54,9 +78,9 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
                 description: "Evaluates delegation routing, receipt synthesis grounding, safety/stop escalation, and contradiction audit.",
                 runnerMode: .openAIEndpointEval,
                 pythonExecutable: "/opt/homebrew/bin/python3",
-                scriptPath: "/Users/scawful/src/worktrees/zelda-v2-reset-20261120/scripts/eval_oracle_coordinator.py",
-                workingDirectory: "/Users/scawful/src/worktrees/zelda-v2-reset-20261120",
-                totalCases: 16
+                scriptPath: "\(StudioPaths.zeldaEvalRoot)/scripts/eval_oracle_coordinator.py",
+                workingDirectory: StudioPaths.zeldaEvalRoot,
+                declaredCases: 16
             ),
             EvalSuiteSpec(
                 id: "oracle-v3-domain-v1",
@@ -64,9 +88,9 @@ public struct EvalSuiteSpec: Codable, Identifiable, Equatable, Sendable {
                 description: "Live asar + 65816 CPU dual-mode execution, Mesen2-OOS, z3dk toolchain, Music/Dialogue, and Yaze pipeline.",
                 runnerMode: .openAIEndpointEval,
                 pythonExecutable: "/opt/homebrew/bin/python3",
-                scriptPath: "/Users/scawful/src/worktrees/zelda-v2-reset-20261120/scripts/eval_oracle_v3_domain.py",
-                workingDirectory: "/Users/scawful/src/worktrees/zelda-v2-reset-20261120",
-                totalCases: 20
+                scriptPath: "\(StudioPaths.zeldaEvalRoot)/scripts/eval_oracle_v3_domain.py",
+                workingDirectory: StudioPaths.zeldaEvalRoot,
+                declaredCases: 20
             ),
         ]
     }
@@ -447,13 +471,7 @@ public final class EvalRunnerStore: ObservableObject {
         proc.currentDirectoryURL = URL(fileURLWithPath: suite.workingDirectory, isDirectory: true)
 
         var env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let extraPaths = [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "\(home)/.local/bin",
-            "/Users/scawful/src/third_party/asar-repo/build/asar/bin",
-        ]
+        let extraPaths = StudioPaths.extraToolPaths
         let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
         env["PYTHONUNBUFFERED"] = "1"

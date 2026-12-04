@@ -480,13 +480,7 @@ public final class StdioProcessHarnessTransport: HarnessTransport {
         }
 
         var env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let extraPaths = [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "\(home)/.local/bin",
-            "/Users/scawful/src/third_party/asar-repo/build/asar/bin",
-        ]
+        let extraPaths = StudioPaths.extraToolPaths
         let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
         env["PYTHONUNBUFFERED"] = "1"

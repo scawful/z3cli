@@ -133,15 +133,15 @@ struct HarnessProfileEditorSheet: View {
         profile.kind = kind
         switch kind {
         case .z3cliStdio:
-            profile.executablePath = "/Users/scawful/src/hobby/z3cli/venv/bin/python"
+            profile.executablePath = StudioPaths.pythonExecutable
             argumentsText = ["-m", "z3cli", "--serve", "--backend", "llamacpp", "--llamacpp-node", "qwen4-mac-local", "--mode", "orchestrator", "--tools", "--no-auto-start-server", "--no-auto-load"].joined(separator: "\n")
-            profile.workingDirectory = "/Users/scawful/src/hobby/z3cli"
+            profile.workingDirectory = StudioPaths.repoRoot
             profile.endpointURL = "http://127.0.0.1:8080/v1"
             profile.modelName = "qwen4-35b-a3b-mac"
         case .customJSONRPCStdio:
             profile.executablePath = "/usr/bin/env"
             argumentsText = ["python3", "my_harness.py", "--serve"].joined(separator: "\n")
-            profile.workingDirectory = "/Users/scawful/src"
+            profile.workingDirectory = (StudioPaths.homeDirectory as NSString).appendingPathComponent("src")
         case .openAICompatibleHTTP:
             profile.endpointURL = "http://127.0.0.1:8080/v1"
             profile.modelName = "qwen4-35b-a3b-mac"

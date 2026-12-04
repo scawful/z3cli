@@ -107,9 +107,7 @@ struct MainWorkspaceView: View {
                 .help("New Chat Session (⌘N)")
 
                 if let selected = profileStore.selectedProfile {
-                    let isLive = backendStore.connectionState == "ready"
-                        || backendStore.connectionState == "connected"
-                        || backendStore.connectionState == "connecting"
+                    let isLive = backendStore.connectionState.isActive
                     if isLive {
                         Button {
                             Task { await backendStore.restartActiveHarness() }
@@ -345,9 +343,9 @@ struct MainWorkspaceView: View {
                     editingProfile = HarnessProfile(
                         name: "Custom z3cli Harness",
                         kind: .customJSONRPCStdio,
-                        executablePath: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
+                        executablePath: StudioPaths.pythonExecutable,
                         arguments: ["-m", "z3cli", "--serve", "--no-auto-start-server"],
-                        workingDirectory: "/Users/scawful/src/hobby/z3cli",
+                        workingDirectory: StudioPaths.repoRoot,
                         endpointURL: "http://127.0.0.1:8080/v1",
                         modelName: "qwen4-35b-a3b-mac"
                     )
@@ -371,7 +369,7 @@ struct MainWorkspaceView: View {
                         onConnectToggle: {
                             profileStore.select(profile.id)
                             if backendStore.activeProfile?.id == profile.id
-                                && (backendStore.connectionState == "ready" || backendStore.connectionState == "connected")
+                                && (backendStore.connectionState.isLive)
                             {
                                 backendStore.disconnect()
                             } else {
@@ -427,7 +425,7 @@ struct MainWorkspaceView: View {
         HStack(spacing: 8) {
             StatusDot(
                 color: statusColor(isActive: backendStore.activeProfile != nil),
-                pulsing: backendStore.connectionState == "connecting" || backendStore.isStreaming,
+                pulsing: backendStore.connectionState == .connecting || backendStore.isStreaming,
                 size: 7.5
             )
             Text(backendStore.activeProfile?.name ?? "No Harness Connected")
@@ -465,10 +463,10 @@ struct MainWorkspaceView: View {
     private func statusColor(isActive: Bool) -> Color {
         guard isActive else { return theme.textMuted }
         switch backendStore.connectionState {
-        case "ready", "connected": return theme.success
-        case "connecting": return theme.warning
-        case "error": return theme.danger
-        default: return theme.textMuted
+        case .ready, .connected: return theme.success
+        case .connecting: return theme.warning
+        case .error: return theme.danger
+        case .disconnected: return theme.textMuted
         }
     }
 }
@@ -477,7 +475,7 @@ private struct SidebarHarnessCard: View {
     let profile: HarnessProfile
     let isSelected: Bool
     let isActive: Bool
-    let connectionState: String
+    let connectionState: ZRConnectionState
     let onSelect: () -> Void
     let onConnectToggle: () -> Void
     let onEdit: () -> Void
@@ -489,16 +487,16 @@ private struct SidebarHarnessCard: View {
     @State private var isHovering = false
 
     private var isLive: Bool {
-        isActive && (connectionState == "ready" || connectionState == "connected" || connectionState == "connecting")
+        isActive && connectionState.isActive
     }
 
     private var dotColor: Color {
         guard isActive else { return theme.textMuted.opacity(0.6) }
         switch connectionState {
-        case "ready", "connected": return theme.success
-        case "connecting": return theme.warning
-        case "error": return theme.danger
-        default: return theme.textMuted.opacity(0.6)
+        case .ready, .connected: return theme.success
+        case .connecting: return theme.warning
+        case .error: return theme.danger
+        case .disconnected: return theme.textMuted.opacity(0.6)
         }
     }
 
@@ -507,7 +505,7 @@ private struct SidebarHarnessCard: View {
             HStack(spacing: 7) {
                 StatusDot(
                     color: dotColor,
-                    pulsing: isActive && connectionState == "connecting",
+                    pulsing: isActive && connectionState == .connecting,
                     size: 7
                 )
                 Text(profile.name)

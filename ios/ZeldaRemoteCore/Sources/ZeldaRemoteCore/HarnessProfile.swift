@@ -102,7 +102,7 @@ public struct HarnessProfile: Codable, Identifiable, Equatable, Sendable {
                 name: "z3cli · Qwen4 Coordinator (Mac M5)",
                 notes: "Local z3cli stdio harness routed to Qwen4-35B-A3B on M5 Mac llama-server (port 8080) in orchestrator mode.",
                 kind: .z3cliStdio,
-                executablePath: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
+                executablePath: StudioPaths.pythonExecutable,
                 arguments: [
                     "-m", "z3cli", "--serve",
                     "--backend", "llamacpp",
@@ -112,7 +112,7 @@ public struct HarnessProfile: Codable, Identifiable, Equatable, Sendable {
                     "--no-auto-start-server",
                     "--no-auto-load",
                 ],
-                workingDirectory: "/Users/scawful/src/hobby/z3cli",
+                workingDirectory: StudioPaths.repoRoot,
                 environment: [:],
                 endpointURL: "http://127.0.0.1:8080/v1",
                 apiKey: "",
@@ -124,14 +124,14 @@ public struct HarnessProfile: Codable, Identifiable, Equatable, Sendable {
                 name: "z3cli · Somaria-27B Specialist (MM)",
                 notes: "z3cli stdio harness wired to oracle-mythic (Somaria-27B) with full MCP tools.",
                 kind: .z3cliStdio,
-                executablePath: "/Users/scawful/src/hobby/z3cli/venv/bin/python",
+                executablePath: StudioPaths.pythonExecutable,
                 arguments: [
                     "-m", "z3cli", "--serve",
                     "--backend", "studio",
                     "--model", "oracle-mythic",
                     "--tools",
                 ],
-                workingDirectory: "/Users/scawful/src/hobby/z3cli",
+                workingDirectory: StudioPaths.repoRoot,
                 environment: [:],
                 endpointURL: "http://127.0.0.1:1234/v1",
                 apiKey: "",
@@ -253,7 +253,8 @@ public final class HarnessProfileStore: ObservableObject {
 
     private static func loadFromDisk(url: URL) -> [HarnessProfile] {
         guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([HarnessProfile].self, from: data)) ?? []
+        let decoded = (try? JSONDecoder().decode([HarnessProfile].self, from: data)) ?? []
+        return decoded.map { $0.migratingLegacyPaths() }
     }
 
     private func saveToDisk() {
@@ -269,5 +270,23 @@ public final class HarnessProfileStore: ObservableObject {
         } catch {
             // Non-fatal persistence failure.
         }
+    }
+}
+
+extension HarnessProfile {
+    /// Rewrites built-in profile paths that an earlier build hardcoded to the author's checkout.
+    public func migratingLegacyPaths() -> HarnessProfile {
+        guard isBuiltIn else { return self }
+        var copy = self
+        let legacy = StudioPaths.legacyRepoRoot
+        let repo = StudioPaths.repoRoot
+        func rewrite(_ path: String) -> String {
+            guard path.hasPrefix(legacy) else { return path }
+            return repo + path.dropFirst(legacy.count)
+        }
+        copy.executablePath = rewrite(executablePath)
+        copy.workingDirectory = rewrite(workingDirectory)
+        copy.arguments = arguments.map(rewrite)
+        return copy
     }
 }

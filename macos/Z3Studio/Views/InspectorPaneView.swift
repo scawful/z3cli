@@ -8,7 +8,7 @@ struct InspectorPaneView: View {
     @Environment(\.studioTheme) private var theme
 
     private var isConnected: Bool {
-        backendStore.connectionState == "ready" || backendStore.connectionState == "connected"
+        backendStore.connectionState.isLive
     }
 
     var body: some View {

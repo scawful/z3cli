@@ -42,8 +42,8 @@ VALID_MODES = set(VISIBLE_MODES) | set(LEGACY_MODE_ALIASES)
 # Preferred orchestrator models in priority order — first one available wins
 DEFAULT_ORCHESTRATOR_CANDIDATES = ("claude-sonnet", "claude-opus", "gpt-4o", "orchestrator")
 VALID_BACKENDS = {"studio", "llamacpp"}
-DEFAULT_WORKSPACE = Path("/Users/scawful/src/hobby/oracle-of-secrets")
-DEFAULT_ROM = Path("/Users/scawful/src/hobby/oracle-of-secrets/Roms/oos168.sfc")
+DEFAULT_WORKSPACE = Path(os.environ.get("Z3CLI_WORKSPACE") or (Path.home() / "src/hobby/oracle-of-secrets")).expanduser()
+DEFAULT_ROM = Path(os.environ.get("Z3CLI_ROM") or (DEFAULT_WORKSPACE / "Roms/oos168.sfc")).expanduser()
 DEFAULT_BROADCAST_MODELS = ["navi", "din", "nayru"]
 DEFAULT_LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "oracle-fast")
 DEFAULT_SAFE_STARTUP_MODELS = ("oracle-fast", "oracle-9b-router", "oracle-qwen35-9b", "nayru", "din", "navi")

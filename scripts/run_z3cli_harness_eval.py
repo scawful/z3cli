@@ -62,7 +62,7 @@ from protocol.frontier_cli_bridge import (  # noqa: E402
 )
 
 DEFAULT_PACK = REPO_ROOT / "evals" / "z3cli_harness_eval_v1.jsonl"
-DEFAULT_ORACLE_WORKSPACE = Path("/Users/scawful/src/hobby/oracle-of-secrets")
+DEFAULT_ORACLE_WORKSPACE = Path(os.environ.get("Z3CLI_WORKSPACE") or (Path.home() / "src/hobby/oracle-of-secrets")).expanduser()
 
 # Tiny valid 1x1 PNG (67 bytes) for offline multimodal attachment checks.
 _TINY_PNG_BYTES = base64.b64decode(

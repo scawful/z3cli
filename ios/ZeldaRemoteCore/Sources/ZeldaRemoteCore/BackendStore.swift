@@ -6,7 +6,7 @@ import Foundation
 public final class BackendStore: ObservableObject {
     @Published public private(set) var config: ZRAppConfig?
     @Published public private(set) var activeProfile: HarnessProfile?
-    @Published public private(set) var connectionState: String = "disconnected"
+    @Published public private(set) var connectionState: ZRConnectionState = .disconnected
     @Published public private(set) var messages: [ZRMessage] = []
     @Published public private(set) var streamingContent = ""
     @Published public private(set) var streamingThinking = ""
@@ -58,7 +58,7 @@ public final class BackendStore: ObservableObject {
         active.onDisconnect = { [weak self] reason in
             Task { @MainActor in
                 guard let self else { return }
-                self.connectionState = "disconnected"
+                self.connectionState = .disconnected
                 if self.isStreaming {
                     self.isStreaming = false
                     self.activeToolName = nil
@@ -88,7 +88,7 @@ public final class BackendStore: ObservableObject {
     public func connect(url: URL, bearerToken: String) {
         disconnect()
         error = nil
-        connectionState = "connecting"
+        connectionState = .connecting
         transport = wsTransport
         wireTransport(wsTransport)
         client.connect(url: url, bearerToken: bearerToken)
@@ -98,17 +98,17 @@ public final class BackendStore: ObservableObject {
         disconnect()
         error = nil
         activeProfile = profile
-        connectionState = "connecting"
+        connectionState = .connecting
         let next = HarnessTransportFactory.makeTransport(for: profile)
         transport = next
         wireTransport(next)
         do {
             try await next.connect(profile: profile)
-            if connectionState == "connecting" && profile.kind == .webSocketBridge {
-                connectionState = "connected"
+            if connectionState == .connecting && profile.kind == .webSocketBridge {
+                connectionState = .connected
             }
         } catch {
-            connectionState = "error"
+            connectionState = .error
             self.error = error.localizedDescription
             addSystemMessage("Connect error (\(profile.name)): \(error.localizedDescription)")
         }
@@ -124,7 +124,7 @@ public final class BackendStore: ObservableObject {
         transport.onStderr = nil
         transport.onDisconnect = nil
         transport.disconnect()
-        connectionState = "disconnected"
+        connectionState = .disconnected
         isStreaming = false
         pendingPermission = nil
         pendingReview = nil
@@ -242,13 +242,13 @@ public final class BackendStore: ObservableObject {
 
     public func approveTool() async throws {
         pendingPermission = nil
-        _ = try await transport.command(cmd: "tool/decision", args: ["allow-once"])
+        _ = try await transport.command(cmd: "tool/decision", args: [ToolPermissionDecision.allowOnce.rawValue])
     }
 
     public func approveToolForSession() async throws {
         let key = pendingPermission?.ruleKey
         pendingPermission = nil
-        _ = try await transport.command(cmd: "tool/decision", args: ["allow-session"])
+        _ = try await transport.command(cmd: "tool/decision", args: [ToolPermissionDecision.allowSession.rawValue])
         if let key, let cfg = config {
             var rules = cfg.permissionRules ?? [:]
             rules[key] = true
@@ -258,13 +258,13 @@ public final class BackendStore: ObservableObject {
 
     public func denyTool() async throws {
         pendingPermission = nil
-        _ = try await transport.command(cmd: "tool/decision", args: ["deny-once"])
+        _ = try await transport.command(cmd: "tool/decision", args: [ToolPermissionDecision.denyOnce.rawValue])
     }
 
     public func denyToolForSession() async throws {
         let key = pendingPermission?.ruleKey
         pendingPermission = nil
-        _ = try await transport.command(cmd: "tool/decision", args: ["deny-session"])
+        _ = try await transport.command(cmd: "tool/decision", args: [ToolPermissionDecision.denySession.rawValue])
         if let key, let cfg = config {
             var rules = cfg.permissionRules ?? [:]
             rules[key] = false
@@ -306,13 +306,13 @@ public final class BackendStore: ObservableObject {
 
     private func handleNotification(_ parsed: ParsedRPC) {
         guard case let .notification(method, params) = parsed else { return }
-        switch method {
-        case "ready":
-            connectionState = "ready"
+        switch RPCNotificationMethod(wire: method) {
+        case .ready:
+            connectionState = .ready
             promptTokens = intParam(params["prompt_tokens"]) ?? 0
             completionTokens = intParam(params["completion_tokens"]) ?? 0
             config = ZRAppConfig(params: params)
-        case "message":
+        case .message:
             var msg = ZRMessage.fromNotificationParams(params)
             if msg.role == "assistant" {
                 if msg.thinking == nil && !streamingThinking.isEmpty {
@@ -333,15 +333,15 @@ public final class BackendStore: ObservableObject {
                 streamingThinking = ""
             }
             messages.append(msg)
-        case "thinking":
+        case .thinking:
             if !cancelledStreaming, let delta = params["delta"] as? String {
                 streamingThinking += delta
             }
-        case "text":
+        case .text:
             if !cancelledStreaming, let delta = params["delta"] as? String {
                 streamingContent += delta
             }
-        case "tool_call":
+        case .toolCall:
             let name = (params["name"] as? String) ?? "tool"
             let server = (params["server"] as? String) ?? ""
             let arguments = (params["arguments"] as? String) ?? ""
@@ -357,7 +357,7 @@ public final class BackendStore: ObservableObject {
                     arguments: arguments
                 )
             )
-        case "tool_result":
+        case .toolResult:
             let name = (params["name"] as? String) ?? ""
             let result = (params["result"] as? String) ?? ""
             let callId = params["call_id"] as? String
@@ -380,7 +380,7 @@ public final class BackendStore: ObservableObject {
             activeToolName = nil
             activeToolServer = nil
             activeToolStartedAt = nil
-        case "done":
+        case .done:
             if cancelledStreaming {
                 cancelledStreaming = false
                 streamingContent = ""
@@ -410,16 +410,16 @@ public final class BackendStore: ObservableObject {
             activeToolServer = nil
             activeToolStartedAt = nil
             resolveChatWaiter()
-        case "tool/permission_request":
+        case .permissionRequest:
             pendingPermission = ZRPendingPermission.from(params: params)
-        case "tool/review_request":
+        case .reviewRequest:
             pendingReview = ZRPendingReview.from(params: params)
-        case "context_compacted":
+        case .contextCompacted:
             let beforeTok = intParam(params["tokens_before"]) ?? 0
             let afterTok = intParam(params["tokens_after"]) ?? 0
             let replaced = intParam(params["replaced"]) ?? 0
             addSystemMessage("Context compacted (\(replaced) msgs, \(beforeTok) -> \(afterTok) tok)")
-        case "subagent/start":
+        case .subagentStart:
             guard let id = params["id"] as? String else { return }
             let run = ZRSubagentRun(
                 id: id,
@@ -434,29 +434,29 @@ public final class BackendStore: ObservableObject {
             } else {
                 subagentRuns.append(run)
             }
-        case "subagent/thinking":
+        case .subagentThinking:
             guard let id = params["id"] as? String,
                   let delta = params["delta"] as? String,
                   let idx = subagentRuns.firstIndex(where: { $0.id == id })
             else { return }
             subagentRuns[idx].thinking += delta
-        case "subagent/text":
+        case .subagentText:
             guard let id = params["id"] as? String,
                   let delta = params["delta"] as? String,
                   let idx = subagentRuns.firstIndex(where: { $0.id == id })
             else { return }
             subagentRuns[idx].content += delta
-        case "subagent/tool_call":
+        case .subagentToolCall:
             guard let id = params["id"] as? String,
                   let idx = subagentRuns.firstIndex(where: { $0.id == id })
             else { return }
             subagentRuns[idx].activeToolName = params["name"] as? String
-        case "subagent/tool_result":
+        case .subagentToolResult:
             guard let id = params["id"] as? String,
                   let idx = subagentRuns.firstIndex(where: { $0.id == id })
             else { return }
             subagentRuns[idx].activeToolName = nil
-        case "subagent/done":
+        case .subagentDone:
             guard let id = params["id"] as? String,
                   let idx = subagentRuns.firstIndex(where: { $0.id == id })
             else { return }
@@ -471,7 +471,7 @@ public final class BackendStore: ObservableObject {
             subagentRuns[idx].activeToolName = nil
             subagentRuns[idx].isDone = true
             subagentRuns[idx].finishedAt = Date()
-        case "subagent/error":
+        case .subagentError:
             guard let id = params["id"] as? String else { return }
             let message = (params["message"] as? String) ?? "Subagent error"
             if let idx = subagentRuns.firstIndex(where: { $0.id == id }) {
@@ -480,7 +480,7 @@ public final class BackendStore: ObservableObject {
                 subagentRuns[idx].activeToolName = nil
                 subagentRuns[idx].finishedAt = Date()
             }
-        case "error":
+        case .error:
             activeToolName = nil
             activeToolServer = nil
             activeToolStartedAt = nil

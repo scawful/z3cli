@@ -58,8 +58,8 @@ public final class LocalQwenServerManager: ObservableObject {
 
     public init(
         port: Int = 8080,
-        binaryPath: String = "/Users/scawful/tools/llama.cpp-b12973-arm64/llama-b12973/llama-server",
-        modelPath: String = "/Users/scawful/models/gguf/base/Qwen4-35B-A3B-Q4_K_M.gguf",
+        binaryPath: String = StudioPaths.llamaServerBinary,
+        modelPath: String = StudioPaths.llamaModelPath,
         modelAlias: String = "qwen4-35b-a3b-mac"
     ) {
         self.port = port

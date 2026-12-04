@@ -73,9 +73,11 @@ class Z3cliHarnessEvalTests(unittest.IsolatedAsyncioTestCase):
             / "ios/ZeldaRemoteCore/Sources/ZeldaRemoteCore/EvalSuiteModels.swift"
         ).read_text(encoding="utf-8")
         marker = swift.index('id: "z3cli-harness-offline"')
-        match = re.search(r"totalCases:\s*(\d+)", swift[marker:])
+        block = swift[marker:marker + 800]
+        self.assertIn("z3cli_harness_eval_v1.jsonl", block, msg="Swift suite must count cases from the pack file")
+        match = re.search(r"declaredCases:\s*(\d+)", block)
         self.assertIsNotNone(match)
-        self.assertEqual(int(match.group(1)), len(rows), msg="Swift EvalSuiteSpec.totalCases drifted from the eval pack")
+        self.assertEqual(int(match.group(1)), len(rows), msg="Swift EvalSuiteSpec fallback drifted from the eval pack")
 
     def test_load_eval_pack_rejects_malformed_row(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
