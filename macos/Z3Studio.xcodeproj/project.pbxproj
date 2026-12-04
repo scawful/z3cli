@@ -7,9 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01509752A41DC4F5495833BF /* CommandPaletteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88F96389F7256FF5696AF614 /* CommandPaletteView.swift */; };
 		15B14BD652D106D2807C2F21 /* StudioTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FD83F90FF3E9254214FE147 /* StudioTheme.swift */; };
 		1D6C4C2B3003A83505FBE041 /* ComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1AC498942A5417ADABA32B3 /* ComposerTextView.swift */; };
 		3FCAE7C29D5F9E54F6C1D510 /* Z3StudioApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD6E066F04B5BFBC8D140C2D /* Z3StudioApp.swift */; };
+		4EE884DD0FAFA74A65C675FB /* SessionTabBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63F9D4551E4FEA5842679D1D /* SessionTabBarView.swift */; };
 		68853B3C97F472E077A8F928 /* ReviewAndPermissionSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F1DCB040A061D9F5A1CA8DD /* ReviewAndPermissionSheets.swift */; };
 		6AD633579D92D9458BE30D11 /* HarnessProfileEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2F80FBF7E39426850DE9FA /* HarnessProfileEditorSheet.swift */; };
 		6D44CDA545E8E71F2BF367F8 /* MainWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65D679BD70A8070D3ECD12EE /* MainWorkspaceView.swift */; };
@@ -18,6 +20,7 @@
 		75F55BFF3437A3DC76BC6E40 /* MarkdownMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5871F7161C7478BAD9BFBE1 /* MarkdownMessageView.swift */; };
 		A171431E1F0610FCC264217F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2FEAA80D305EB68BD0911B2A /* Assets.xcassets */; };
 		AE794FEF4C1B7EFE46850FB4 /* ZeldaRemoteCore in Frameworks */ = {isa = PBXBuildFile; productRef = 26E450ABEEC6D3510207D494 /* ZeldaRemoteCore */; };
+		B4AD57E161A250E6B9B22FF3 /* WorkspaceBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F6F6B01787AD3432A06967 /* WorkspaceBrowserView.swift */; };
 		BCB407A1DF0FC999613E8B46 /* ChatWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0FA8311988D0610E1F59464 /* ChatWorkspaceView.swift */; };
 /* End PBXBuildFile section */
 
@@ -28,11 +31,14 @@
 		4F1DCB040A061D9F5A1CA8DD /* ReviewAndPermissionSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewAndPermissionSheets.swift; sourceTree = "<group>"; };
 		5A2F80FBF7E39426850DE9FA /* HarnessProfileEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessProfileEditorSheet.swift; sourceTree = "<group>"; };
 		5A4E350C74991BAFA60B7BB8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		63F9D4551E4FEA5842679D1D /* SessionTabBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionTabBarView.swift; sourceTree = "<group>"; };
 		65D679BD70A8070D3ECD12EE /* MainWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWorkspaceView.swift; sourceTree = "<group>"; };
 		6D4B14F6F34E0D63252E43E9 /* Z3Studio.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Z3Studio.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		88F96389F7256FF5696AF614 /* CommandPaletteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteView.swift; sourceTree = "<group>"; };
 		B5871F7161C7478BAD9BFBE1 /* MarkdownMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownMessageView.swift; sourceTree = "<group>"; };
 		B8EEFFC9640CE97507213DDD /* ZeldaRemoteCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ZeldaRemoteCore; path = ../ios/ZeldaRemoteCore; sourceTree = SOURCE_ROOT; };
 		BD6E066F04B5BFBC8D140C2D /* Z3StudioApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Z3StudioApp.swift; sourceTree = "<group>"; };
+		C4F6F6B01787AD3432A06967 /* WorkspaceBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceBrowserView.swift; sourceTree = "<group>"; };
 		D1AC498942A5417ADABA32B3 /* ComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerTextView.swift; sourceTree = "<group>"; };
 		D9E70FD237E34EC5AFA96668 /* InspectorPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorPaneView.swift; sourceTree = "<group>"; };
 		E0FA8311988D0610E1F59464 /* ChatWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatWorkspaceView.swift; sourceTree = "<group>"; };
@@ -67,11 +73,14 @@
 			isa = PBXGroup;
 			children = (
 				E0FA8311988D0610E1F59464 /* ChatWorkspaceView.swift */,
+				88F96389F7256FF5696AF614 /* CommandPaletteView.swift */,
 				0C3C71C5D5A9E6D394A1FE81 /* EvalRunnerView.swift */,
 				5A2F80FBF7E39426850DE9FA /* HarnessProfileEditorSheet.swift */,
 				D9E70FD237E34EC5AFA96668 /* InspectorPaneView.swift */,
 				65D679BD70A8070D3ECD12EE /* MainWorkspaceView.swift */,
 				4F1DCB040A061D9F5A1CA8DD /* ReviewAndPermissionSheets.swift */,
+				63F9D4551E4FEA5842679D1D /* SessionTabBarView.swift */,
+				C4F6F6B01787AD3432A06967 /* WorkspaceBrowserView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -191,6 +200,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BCB407A1DF0FC999613E8B46 /* ChatWorkspaceView.swift in Sources */,
+				01509752A41DC4F5495833BF /* CommandPaletteView.swift in Sources */,
 				1D6C4C2B3003A83505FBE041 /* ComposerTextView.swift in Sources */,
 				706C0126C574FFE4769D2AB6 /* EvalRunnerView.swift in Sources */,
 				6AD633579D92D9458BE30D11 /* HarnessProfileEditorSheet.swift in Sources */,
@@ -198,7 +208,9 @@
 				6D44CDA545E8E71F2BF367F8 /* MainWorkspaceView.swift in Sources */,
 				75F55BFF3437A3DC76BC6E40 /* MarkdownMessageView.swift in Sources */,
 				68853B3C97F472E077A8F928 /* ReviewAndPermissionSheets.swift in Sources */,
+				4EE884DD0FAFA74A65C675FB /* SessionTabBarView.swift in Sources */,
 				15B14BD652D106D2807C2F21 /* StudioTheme.swift in Sources */,
+				B4AD57E161A250E6B9B22FF3 /* WorkspaceBrowserView.swift in Sources */,
 				3FCAE7C29D5F9E54F6C1D510 /* Z3StudioApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

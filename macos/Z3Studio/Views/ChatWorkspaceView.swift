@@ -5,6 +5,7 @@ import ZeldaRemoteCore
 struct ChatWorkspaceView: View {
     @ObservedObject var profileStore: HarnessProfileStore
     @ObservedObject var backendStore: BackendStore
+    @ObservedObject var sessions: StudioSessionStore
 
     @Environment(\.studioTheme) private var theme
     @State private var input = ""
@@ -12,7 +13,7 @@ struct ChatWorkspaceView: View {
     @State private var showSubagents = true
     @State private var pendingRewind: ZRCheckpoint?
 
-    private let modes = ["manual", "adaptive", "orchestrator", "trace", "debug", "author"]
+    private let modes = ["manual", "adaptive", "orchestrator", "hybrid", "trace", "debug", "author"]
 
     private var isConnected: Bool {
         backendStore.connectionState.isLive
@@ -41,6 +42,10 @@ struct ChatWorkspaceView: View {
 
                                 ForEach(visibleCheckpoints) { checkpoint in
                                     checkpointRow(checkpoint)
+                                }
+
+                                ForEach(visibleWriteEvents) { event in
+                                    writeEventCard(event)
                                 }
 
                                 if !backendStore.toolEvents.isEmpty && backendStore.isStreaming {
@@ -80,6 +85,11 @@ struct ChatWorkspaceView: View {
             composerDock
         }
         .background(theme.canvas)
+        .onChange(of: sessions.pendingComposerText) { _, newValue in
+            guard let text = newValue else { return }
+            input += (input.isEmpty || input.hasSuffix(" ") ? "" : " ") + text
+            sessions.pendingComposerText = nil
+        }
         .confirmationDialog(
             "Rewind these files?",
             isPresented: Binding(
@@ -143,6 +153,270 @@ struct ChatWorkspaceView: View {
         .padding(.vertical, 8)
         .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
+    }
+
+    // MARK: - Writes, diffs, and verification
+
+    private var visibleWriteEvents: [ZRWriteTimelineEvent] {
+        ZRWriteTimelineEvent.build(
+            reviews: backendStore.reviewHistory,
+            runs: backendStore.verificationRuns
+        )
+    }
+
+    @ViewBuilder
+    private func writeEventCard(_ event: ZRWriteTimelineEvent) -> some View {
+        if let review = event.review {
+            writeReviewCard(review, verification: event.verification)
+        } else if let run = event.verification {
+            verificationRow(run)
+        }
+    }
+
+    private func writeReviewCard(_ review: ZRReviewRecord, verification: ZRVerificationRun?) -> some View {
+        let tint: Color = {
+            switch review.outcome {
+            case .accepted: return theme.success
+            case .rejected: return theme.danger
+            case .pending: return theme.warning
+            case .expired: return theme.textMuted
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.badge.gearshape")
+                    .font(.system(size: 13))
+                    .foregroundStyle(tint)
+                Text("\(review.name.isEmpty ? "Write" : review.name)\(review.server.isEmpty ? "" : " · \(review.server)")")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text(review.fileCountLabel)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.textMuted)
+                Spacer()
+                Text("+\(review.addedCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.success)
+                Text("−\(review.removedCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.danger)
+                reviewOutcomeChip(review, tint: tint)
+            }
+
+            let names = review.paths.prefix(4).map { URL(fileURLWithPath: $0).lastPathComponent }
+            if !names.isEmpty {
+                Text(names.joined(separator: ", ") + (review.paths.count > 4 ? " +\(review.paths.count - 4) more" : ""))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            if !review.diffLines.isEmpty {
+                DisclosureGroup {
+                    inlineDiff(review)
+                } label: {
+                    Text("Diff")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(theme.textSecondary)
+                }
+            }
+
+            if let run = verification {
+                Divider().overlay(theme.border)
+                verificationBody(run)
+            }
+        }
+        .padding(12)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(0.4), lineWidth: 1))
+    }
+
+    private func reviewOutcomeChip(_ review: ZRReviewRecord, tint: Color) -> some View {
+        let label: String
+        switch review.outcome {
+        case .accepted: label = review.autoDecided ? "Auto-accepted" : "Accepted"
+        case .rejected: label = review.autoDecided ? "Auto-rejected" : "Rejected"
+        case .pending: label = "Awaiting decision"
+        case .expired: label = "No decision"
+        }
+        return Text(label)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: Capsule())
+    }
+
+    private func inlineDiff(_ review: ZRReviewRecord) -> some View {
+        let limit = 400
+        let lines = Array(review.diffLines.prefix(limit))
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                let kind = ZRReviewRecord.lineKind(line)
+                Text(line.isEmpty ? " " : line)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(diffColor(kind))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .background(diffBackground(kind))
+            }
+            if review.diffLines.count > limit || review.omitted > 0 {
+                let hidden = max(review.diffLines.count - limit, 0) + review.omitted
+                Text("… \(hidden) more line\(hidden == 1 ? "" : "s") not shown")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.textMuted)
+                    .padding(.top, 4)
+            }
+        }
+        .textSelection(.enabled)
+        .padding(6)
+        .background(theme.codeBackground, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func diffColor(_ kind: ZRReviewRecord.LineKind) -> Color {
+        switch kind {
+        case .added: return theme.success
+        case .removed: return theme.danger
+        case .hunk: return theme.navi
+        case .context: return theme.textSecondary
+        }
+    }
+
+    private func diffBackground(_ kind: ZRReviewRecord.LineKind) -> Color {
+        switch kind {
+        case .added: return theme.success.opacity(0.08)
+        case .removed: return theme.danger.opacity(0.08)
+        case .hunk, .context: return .clear
+        }
+    }
+
+    private func verificationRow(_ run: ZRVerificationRun) -> some View {
+        let tint = run.ok ? theme.success : theme.danger
+        return VStack(alignment: .leading, spacing: 8) {
+            verificationBody(run)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(0.45), lineWidth: 1))
+    }
+
+    private func verificationBody(_ run: ZRVerificationRun) -> some View {
+        let tint = run.ok ? theme.success : theme.danger
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: run.ok ? "checkmark.seal.fill" : "xmark.seal.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(tint)
+                Text(run.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text("after \(run.toolName.isEmpty ? "write" : run.toolName)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.textMuted)
+                Spacer()
+                if run.failedCount > 0 {
+                    Text("\(run.failedCount) failed")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(theme.danger)
+                }
+            }
+
+            ForEach(run.steps) { step in
+                verificationStepRow(step)
+            }
+        }
+    }
+
+    private func verificationStepRow(_ step: ZRVerificationStep) -> some View {
+        let symbol: String
+        let color: Color
+        switch step.state {
+        case .passed: symbol = "checkmark.circle.fill"; color = theme.success
+        case .failed: symbol = "xmark.circle.fill"; color = theme.danger
+        case .skipped: symbol = "minus.circle"; color = theme.textMuted
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12))
+                    .foregroundStyle(color)
+                Text(step.kindTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(width: 70, alignment: .leading)
+                Text(step.command)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if step.state != .skipped {
+                    Text(step.durationLabel)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.textMuted)
+                }
+            }
+
+            if step.state == .failed, !step.output.isEmpty {
+                Text(step.output)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(6)
+                    .textSelection(.enabled)
+                    .padding(.leading, 26)
+            }
+
+            ForEach(Array(step.assertions.enumerated()), id: \.offset) { _, assertion in
+                HStack(spacing: 6) {
+                    Image(systemName: assertion.ok ? "checkmark" : "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(assertion.ok ? theme.success : theme.danger)
+                    Text(assertion.expr + (assertion.detail.map { " — \($0)" } ?? ""))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(2)
+                }
+                .padding(.leading, 26)
+            }
+
+            if let visual = step.visual {
+                verificationVisual(visual)
+                    .padding(.leading, 26)
+            }
+        }
+    }
+
+    private func verificationVisual(_ visual: ZRVisualDiff) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(visual.summaryLabel)
+                .font(.system(size: 10.5))
+                .foregroundStyle(visual.hasChanges ? theme.warning : theme.textMuted)
+            HStack(alignment: .top, spacing: 8) {
+                verificationThumbnail("Before", path: visual.beforePath)
+                verificationThumbnail("After", path: visual.afterPath)
+                verificationThumbnail("Diff", path: visual.diffPath)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func verificationThumbnail(_ label: String, path: String?) -> some View {
+        if let path, let image = NSImage(contentsOfFile: path) {
+            VStack(alignment: .leading, spacing: 2) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.none)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxHeight: 120)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.border, lineWidth: 1))
+                Text(label)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(theme.textMuted)
+            }
+        }
     }
 
     private var permissionModePill: some View {

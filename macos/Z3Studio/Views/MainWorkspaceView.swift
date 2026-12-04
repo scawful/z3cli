@@ -29,11 +29,14 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
 struct MainWorkspaceView: View {
     @Binding var themeNameRaw: String
     @ObservedObject var profileStore: HarnessProfileStore
+    @ObservedObject var sessions: StudioSessionStore
+    /// The active tab's backend. Passed separately so this view observes it directly.
     @ObservedObject var backendStore: BackendStore
     @ObservedObject var evalStore: EvalRunnerStore
     @ObservedObject var localServer: LocalQwenServerManager
     @Binding var selectedSection: WorkspaceSection
     @Binding var showInspector: Bool
+    @Binding var showCommandPalette: Bool
 
     @Environment(\.studioTheme) private var theme
     @State private var editingProfile: HarnessProfile?
@@ -51,6 +54,12 @@ struct MainWorkspaceView: View {
         .inspector(isPresented: $showInspector) {
             InspectorPaneView(backendStore: backendStore, localServer: localServer)
                 .inspectorColumnWidth(min: 270, ideal: 310, max: 390)
+        }
+        .sheet(isPresented: $showCommandPalette) {
+            CommandPaletteView(commands: paletteCommands) {
+                showCommandPalette = false
+            }
+            .environment(\.studioTheme, theme)
         }
         .sheet(item: $editingProfile) { profile in
             HarnessProfileEditorSheet(
@@ -154,6 +163,7 @@ struct MainWorkspaceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     navSection
+                    workspaceSection
                     localRuntimeCard
                     harnessProfilesSection
                 }
@@ -251,6 +261,22 @@ struct MainWorkspaceView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private var workspaceSection: some View {
+        ScrollView {
+            WorkspaceBrowserView(
+                root: URL(fileURLWithPath: StudioPaths.oracleWorkspace, isDirectory: true),
+                onInsert: { text in sessions.insertIntoComposer(text) }
+            )
+            .padding(10)
+        }
+        .frame(height: 240)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(theme.border, lineWidth: 1)
+        )
     }
 
     private var localRuntimeCard: some View {
@@ -407,10 +433,14 @@ struct MainWorkspaceView: View {
     private var detailView: some View {
         switch selectedSection {
         case .chat:
-            ChatWorkspaceView(
-                profileStore: profileStore,
-                backendStore: backendStore
-            )
+            VStack(spacing: 0) {
+                SessionTabBar(sessions: sessions)
+                ChatWorkspaceView(
+                    profileStore: profileStore,
+                    backendStore: backendStore,
+                    sessions: sessions
+                )
+            }
         case .evals:
             EvalRunnerView(
                 profileStore: profileStore,
@@ -419,6 +449,74 @@ struct MainWorkspaceView: View {
         case .logs:
             LogConsoleView(backendStore: backendStore)
         }
+    }
+
+    // MARK: - Command palette
+
+    private var paletteCommands: [PaletteCommand] {
+        var commands: [PaletteCommand] = [
+            PaletteCommand(id: "go-chat", title: "Go to Chat", subtitle: "Workspace section", symbol: "bubble.left.and.text.bubble.right", shortcut: "⌘1") {
+                selectedSection = .chat
+            },
+            PaletteCommand(id: "go-evals", title: "Go to Eval Lab", subtitle: "Workspace section", symbol: "checkmark.seal", shortcut: "⌘2") {
+                selectedSection = .evals
+            },
+            PaletteCommand(id: "go-logs", title: "Go to Diagnostics", subtitle: "Stderr and runtime log", symbol: "terminal", shortcut: "⌘3") {
+                selectedSection = .logs
+            },
+            PaletteCommand(id: "tab-new", title: "New Tab", subtitle: "Open another chat session", symbol: "plus.rectangle.on.rectangle", shortcut: "⌘T") {
+                selectedSection = .chat
+                sessions.addTab()
+            },
+            PaletteCommand(id: "tab-close", title: "Close Tab", subtitle: "Disconnects this tab's harness", symbol: "xmark.rectangle", shortcut: "⌥⌘W") {
+                sessions.closeActiveTab()
+            },
+            PaletteCommand(id: "tab-next", title: "Next Tab", symbol: "arrow.right.square", shortcut: "⇧⌘]") {
+                sessions.activateNext()
+            },
+            PaletteCommand(id: "chat-new", title: "New Chat", subtitle: "Reset this tab's session", symbol: "square.and.pencil", shortcut: "⌘N") {
+                Task { try? await backendStore.newSession() }
+            },
+            PaletteCommand(id: "harness-restart", title: "Restart Active Harness", subtitle: backendStore.activeProfile?.name, symbol: "arrow.clockwise", shortcut: "⌘R") {
+                Task { await backendStore.restartActiveHarness() }
+            },
+            PaletteCommand(id: "inspector", title: "Toggle Inspector", symbol: "sidebar.right", shortcut: "⌥⌘I") {
+                showInspector.toggle()
+            },
+        ]
+
+        if backendStore.connectionState.isActive {
+            commands.append(PaletteCommand(id: "harness-disconnect", title: "Disconnect Harness", subtitle: "This tab", symbol: "eject") {
+                backendStore.disconnect()
+            })
+        } else if let selected = profileStore.selectedProfile {
+            commands.append(PaletteCommand(id: "harness-connect", title: "Connect Harness", subtitle: selected.name, symbol: "bolt.fill") {
+                Task { await backendStore.connect(profile: selected) }
+            })
+        }
+
+        for mode in ZRPermissionMode.allCases {
+            commands.append(PaletteCommand(
+                id: "permission-\(mode.rawValue)",
+                title: "Permission mode: \(mode.title)",
+                subtitle: mode.detail,
+                symbol: mode.symbol
+            ) {
+                Task { try? await backendStore.setPermissionMode(mode) }
+            })
+        }
+
+        for profile in profileStore.profiles where profile.id != profileStore.selectedProfileID {
+            commands.append(PaletteCommand(
+                id: "profile-\(profile.id.uuidString)",
+                title: "Select profile: \(profile.name)",
+                subtitle: "Used by Connect",
+                symbol: "slider.horizontal.3"
+            ) {
+                profileStore.select(profile.id)
+            })
+        }
+        return commands
     }
 
     private var activeStatusPill: some View {

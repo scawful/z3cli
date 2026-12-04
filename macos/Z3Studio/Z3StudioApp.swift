@@ -7,7 +7,7 @@ struct Z3StudioApp: App {
     @AppStorage("z3studio.theme") private var themeNameRaw: String = Z3ThemeName.hyrule.rawValue
 
     @StateObject private var profileStore = HarnessProfileStore()
-    @StateObject private var backendStore = BackendStore()
+    @StateObject private var sessions = StudioSessionStore()
     @StateObject private var evalStore = EvalRunnerStore()
     @StateObject private var localServer = LocalQwenServerManager()
 
@@ -15,6 +15,7 @@ struct Z3StudioApp: App {
 
     @State private var selectedSection: WorkspaceSection = .chat
     @State private var showInspector = false
+    @State private var showCommandPalette = false
 
     private var activeTheme: Z3ThemeName {
         Z3ThemeName(rawValue: themeNameRaw) ?? .hyrule
@@ -26,12 +27,15 @@ struct Z3StudioApp: App {
                 MainWorkspaceView(
                     themeNameRaw: $themeNameRaw,
                     profileStore: profileStore,
-                    backendStore: backendStore,
+                    sessions: sessions,
+                    backendStore: sessions.activeBackend,
                     evalStore: evalStore,
                     localServer: localServer,
                     selectedSection: $selectedSection,
-                    showInspector: $showInspector
+                    showInspector: $showInspector,
+                    showCommandPalette: $showCommandPalette
                 )
+                .id(sessions.activeTabID)
                 .environment(\.studioTheme, activeTheme.palette)
                 .preferredColorScheme(.dark)
             }
@@ -41,7 +45,7 @@ struct Z3StudioApp: App {
                 await localServer.refreshStatus()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                backendStore.disconnect()
+                sessions.disconnectAll()
                 evalStore.cancel()
                 localServer.stopManagedServer()
             }
@@ -59,11 +63,27 @@ struct Z3StudioApp: App {
                     .keyboardShortcut("3", modifiers: .command)
                 Divider()
                 Button("New Session") {
-                    Task { try? await backendStore.newSession() }
+                    Task { try? await sessions.activeBackend.newSession() }
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                Button("New Tab") {
+                    sessions.addTab()
+                }
+                .keyboardShortcut("t", modifiers: .command)
+                Button("Close Tab") {
+                    sessions.closeActiveTab()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .option])
+                Button("Next Tab") {
+                    sessions.activateNext()
+                }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                Button("Command Palette…") {
+                    showCommandPalette = true
+                }
+                .keyboardShortcut("k", modifiers: .command)
                 Button("Restart Active Harness") {
-                    Task { await backendStore.restartActiveHarness() }
+                    Task { await sessions.activeBackend.restartActiveHarness() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 Button("Toggle Inspector") {
