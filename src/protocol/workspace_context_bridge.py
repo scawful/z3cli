@@ -11,19 +11,35 @@ import asyncio
 import os
 import re
 import signal
+import subprocess
 from pathlib import Path
 
 from core.workspace_tools import WORKSPACE_SEARCH_PARAMETERS
 
 
 def _kill_process_group(proc: "asyncio.subprocess.Process") -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
+    """Kill a shell and everything it started (POSIX process group / Windows tree)."""
+    if os.name == "nt":
+        # No process groups on Windows (os.killpg does not exist): kill the tree.
         try:
-            proc.kill()
-        except ProcessLookupError:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
             pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        proc.kill()
+    except (ProcessLookupError, OSError):
+        pass
 
 
 def _as_bool(value: object, default: bool) -> bool:
