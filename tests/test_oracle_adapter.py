@@ -61,8 +61,17 @@ class OracleAdapterRegistrationTests(unittest.TestCase):
                 "cpu_state",
                 "register_doc",
                 "workspace_read",
+                "workspace_search",
+                "workspace_shell",
             },
         )
+
+    def test_workspace_shell_is_a_write_tool_and_search_is_not(self) -> None:
+        for profile in ("oracle", "oracle-fast", "oracle-pro"):
+            adapter = get_adapter(profile, {"symbols": _TrackingBridge("symbols")})
+            self.assertTrue(adapter.is_write_tool("workspace_shell"), msg=profile)
+            self.assertFalse(bool(adapter.is_write_tool("workspace_search")), msg=profile)
+            self.assertFalse(bool(adapter.is_write_tool("workspace_read")), msg=profile)
 
 
 class OracleRegistryBindingTests(unittest.TestCase):

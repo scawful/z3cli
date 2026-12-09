@@ -10,6 +10,11 @@ Exit codes:
     1    the turn ended in an error, or never finished
     2    setup or usage error before the turn started
     3    --tool-policy denied a tool call or file review, or one timed out
+
+`--permission-mode auto-read` runs read-only tools without consulting
+--tool-policy, so `--permission-mode auto-read --tool-policy deny` gives a
+read-only audit turn: reads run, writes and workspace_shell are refused.
+`plan` does the same and also tells the model to answer with a plan.
     130  cancelled with Ctrl+C
 """
 
@@ -23,6 +28,7 @@ import sys
 from typing import IO, TYPE_CHECKING
 
 from app.ipc_schema import NotificationParams, error_params, make_notification
+from core.permission_modes import PERMISSION_MODES, normalize_permission_mode
 
 if TYPE_CHECKING:
     from app.serve import ServeState
@@ -43,9 +49,18 @@ def parse_headless_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]
     parser.add_argument("--prompt", required=True, help="Message to send; '-' reads stdin")
     parser.add_argument("--output", choices=("jsonl", "text"), default=None)
     parser.add_argument("--tool-policy", choices=TOOL_POLICIES, default="deny")
+    parser.add_argument(
+        "--permission-mode",
+        default="manual",
+        help=f"Session permission mode applied before --tool-policy ({', '.join(PERMISSION_MODES)})",
+    )
     parsed, backend_args = parser.parse_known_args(argv)
     if parsed.output is None:
         parsed.output = "jsonl" if parsed.headless else "text"
+    mode = normalize_permission_mode(parsed.permission_mode)
+    if mode is None:
+        parser.error(f"--permission-mode must be one of {', '.join(PERMISSION_MODES)}")
+    parsed.permission_mode = mode
     return parsed, backend_args
 
 
@@ -157,6 +172,7 @@ async def run_headless(
         sink.finish(EXIT_SETUP, None)
         return EXIT_SETUP
     state.tool_policy = parsed.tool_policy
+    state.permission_mode = parsed.permission_mode
     for warning in state.startup_warnings:
         stderr.write(f"warning: {warning}\n")
 

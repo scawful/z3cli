@@ -16,7 +16,12 @@ from typing import Any, AsyncGenerator
 
 import httpx
 
-from core.compaction import ConversationCompactor
+from core.compaction import (
+    ConversationCompactor,
+    estimate_message_tokens,
+    estimate_messages_tokens,
+    estimate_tokens,
+)
 from core.provider import (
     CompletionRequest, CompletionChunk, LocalProvider, Provider, ProviderError,
     create_provider,
@@ -118,6 +123,8 @@ class _ChatState:
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_cache_creation: int = 0
+    elided_tool_results: int = 0
+    context_forced_answer: bool = False
     total_cache_read: int = 0
     cancelled: bool = False
     done: bool = False
@@ -255,6 +262,76 @@ class _ThinkingParser:
         return 0
 
 
+# In-turn context guard. Pre-prompt compaction keeps the current turn
+# verbatim, so a long tool loop can outgrow the server's context window
+# (llama.cpp answers 400 exceed_context_size_error and the turn is lost).
+_TURN_CONTEXT_TARGET_RATIO = 0.85
+_TURN_CONTEXT_KEEP_RECENT_TOOL_RESULTS = 4
+_CONTEXT_FULL_ANSWER_PROMPT = (
+    "The context window is nearly full. Do not call more tools. Answer now from the "
+    "evidence already gathered, and list what you could not check."
+)
+
+
+def _turn_context_limit(
+    context_budget: int, max_tokens: int, tools_schema_tokens: int = 0, *, scale: float = 1.0,
+) -> int:
+    """Prompt target for one round in *estimated* tokens, leaving room for the reply.
+
+    ``scale`` is real prompt tokens per estimated token (>= 1), so a denser
+    tokenizer shrinks the limit the estimate is compared against.
+    """
+    if context_budget <= 0:
+        return 0
+    room = context_budget - max(0, max_tokens) - max(0, tools_schema_tokens)
+    return max(0, int(room * _TURN_CONTEXT_TARGET_RATIO / max(1.0, scale)))
+
+
+def _fit_turn_to_context(
+    messages: list[dict],
+    *,
+    turn_start: int,
+    limit: int,
+    keep_recent: int = _TURN_CONTEXT_KEEP_RECENT_TOOL_RESULTS,
+) -> tuple[int, int]:
+    """Shorten the oldest tool results of the current turn until under ``limit``.
+
+    Returns ``(elided_count, estimated_tokens_after)``. The newest ``keep_recent``
+    tool results stay whole; an elided result keeps its first line so the model
+    still knows what the call returned and can re-run it if needed.
+    """
+    total = sum(estimate_message_tokens(m) for m in messages)
+    if limit <= 0 or total <= limit:
+        return 0, total
+    tool_indexes = [
+        idx for idx in range(max(0, turn_start), len(messages))
+        if messages[idx].get("role") == "tool"
+        and isinstance(messages[idx].get("content"), str)
+        and not messages[idx]["content"].startswith("[elided")
+    ]
+    candidates = tool_indexes[:-keep_recent] if keep_recent > 0 else tool_indexes
+    elided = 0
+    for idx in candidates:
+        if total <= limit:
+            break
+        msg = messages[idx]
+        content = msg["content"]
+        first = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+        if len(first) > 200:
+            first = first[:197] + "..."
+        replacement = (
+            f"[elided to fit context: {first} ({len(content)} chars). "
+            "Re-run the call if you still need the full result.]"
+        )
+        if len(replacement) >= len(content):
+            continue
+        before = estimate_message_tokens(msg)
+        messages[idx] = {**msg, "content": replacement}
+        total += estimate_message_tokens(messages[idx]) - before
+        elided += 1
+    return elided, total
+
+
 _ANSWER_ROUND_PROSE_RETRY_PROMPT = (
     "Tool calls are closed for this turn. Do not emit <tool_call> or any other "
     "tool syntax. Answer the user's question now in plain prose using only the "
@@ -287,6 +364,7 @@ _GROUNDING_TOOL_NAMES = {
     "rom_read",
     "cpu_state",
     "workspace_read",
+    "workspace_search",
 }
 _GROUNDING_HEX_ADDRESS_RE = re.compile(r"(?:\$[0-9A-Fa-f]{2,6}|0x[0-9A-Fa-f]{2,6})")
 _GROUNDING_QUERY_VALUE_RE = r"(?P<value>\$[0-9A-Fa-f]{2,6}|0x[0-9A-Fa-f]{2,6}|[A-Za-z_][A-Za-z0-9_]*)"
@@ -618,6 +696,7 @@ def _parse_function_style_tool_call(raw: str) -> dict:
 def _default_bare_argument_key(tool_name: str) -> str:
     return {
         "workspace_read": "path",
+        "workspace_search": "pattern",
         "label_lookup": "query",
         "grep_disasm": "query",
         "register_doc": "query",
@@ -1475,7 +1554,7 @@ class ChatEngine:
         temperature: float = 0.3,
         max_tokens: int = 2048,
         use_tools: bool = True,
-        max_rounds: int = 8,
+        max_rounds: int = 24,
         thinking: bool = False,
         strip_thinking: bool = True,
         max_tool_result: int = 0,
@@ -1543,10 +1622,41 @@ class ChatEngine:
         # local providers expose <think> blocks that the XML parser picks up.
         use_xml_thinking = thinking and self._provider.name not in ("anthropic",)
 
+        turn_start = len(self.messages) - 1
+        tools_schema_tokens = 0
+        if use_tools and self.bridge is not None:
+            with contextlib.suppress(Exception):
+                tools_schema_tokens = estimate_tokens(json.dumps(self.bridge.get_openai_tools()))
+        # Real prompt tokens per estimated token, learned from each round's usage.
+        # Oracle ASM/JSON tokenizes far denser than the chars/3.7 estimate.
+        token_scale = 1.0
+        request_estimate = 0
+
         for round_idx in range(max_rounds + 1):
             if round_system:
                 self.set_system(round_system)
+            turn_context_limit = _turn_context_limit(
+                effective_context_budget, max_tokens, 0, scale=token_scale,
+            ) - tools_schema_tokens if effective_context_budget > 0 else 0
+            if round_idx > 0 and turn_context_limit > 0 and use_tools:
+                elided, est_tokens = _fit_turn_to_context(
+                    self.messages, turn_start=turn_start, limit=turn_context_limit,
+                )
+                state.elided_tool_results += elided
+                if est_tokens > turn_context_limit:
+                    # Eliding was not enough: finish with an answer instead of a 400.
+                    state.context_forced_answer = True
+                    use_tools = False
+                    allow_tool_execution = False
+                    current_system = round_system or (
+                        self.messages[0].get("content", "")
+                        if self.messages and self.messages[0].get("role") == "system" else ""
+                    )
+                    round_system = _merge_system_prompt(current_system, _CONTEXT_FULL_ANSWER_PROMPT)
+                    self.set_system(round_system)
             round_thinking = bool(thinking and not state.answer_round_retried)
+            if effective_context_budget > 0:
+                request_estimate = estimate_messages_tokens(self.messages) + tools_schema_tokens
             output = _RoundOutput()
             async for evt in self._stream_round(
                 state=state,
@@ -1566,6 +1676,9 @@ class ChatEngine:
 
             if state.done:
                 return
+
+            if request_estimate > 0 and output.prompt_tokens > 0:
+                token_scale = max(token_scale, output.prompt_tokens / request_estimate)
 
             history_content = output.content
             if thinking and strip_thinking and output.thinking_content:
@@ -1723,6 +1836,15 @@ class ChatEngine:
                     "in tool results.",
                 )
                 state.force_answer_next_round = False
+            elif max_rounds >= 4 and round_idx == max_rounds - 1 and use_tools:
+                use_tools = False
+                allow_tool_execution = False
+                state.forced_answer_round = True
+                round_system = _merge_system_prompt(
+                    base_system,
+                    "You have reached the tool-calling limit for this turn. Stop calling tools "
+                    "and write your complete final answer now using the evidence already gathered.",
+                )
             elif answer_after_first_grounding and state.last_tool_round_grounded:
                 use_tools = False
                 allow_tool_execution = False
@@ -2399,7 +2521,11 @@ class ChatEngine:
         exc: Exception | None = None
         output = ""
         local_cancelled = False
-        timeout_s = self.tool_timeout_s if self.tool_timeout_s > 0 else None
+        base_timeout = self.tool_timeout_s if self.tool_timeout_s > 0 else None
+        if base_timeout is not None and name == "spawn_subagent":
+            timeout_s: float | None = max(base_timeout, 300.0)
+        else:
+            timeout_s = base_timeout
         try:
             done, _ = await asyncio.wait(
                 {tool_task, cancel_waiter},
@@ -2440,6 +2566,8 @@ class ChatEngine:
             stop_reason = "cancelled"
         elif state.stop_reason:
             stop_reason = state.stop_reason
+        elif state.context_forced_answer:
+            stop_reason = "context_full"
         elif state.denied_tool_calls:
             stop_reason = "denied"
         else:

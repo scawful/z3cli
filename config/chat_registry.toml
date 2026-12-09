@@ -237,6 +237,33 @@ Keep vanilla ALTTP and Oracle-specific conventions separate.
 When the task is primarily trace or debug work, gather evidence before proposing a fix."""
 
 [[models]]
+name = "somaria-27b-v2p7"
+provider = "llamacpp"
+model_id = "somaria-27b-v2p7"
+tool_profile = "oracle-pro"
+visibility = "primary"
+hide_if_unavailable = false
+deferred_tools = true
+core_tools = ["workspace_read", "workspace_search", "workspace_shell", "afs_search", "afs_overview", "rom_read", "label_lookup"]
+native_tools = true
+keep_tool_round_reasoning = false
+prompt_cache = true
+context_budget = 65536
+role = "Somaria-27B v2.7 SFT candidate on MECHANICA (RTX 5090, Q6_K)"
+description = "Somaria-27B v2.7 · MM (Q6_K)"
+tags = ["oracle", "tools", "asm", "local", "heavy", "oracle-mythic", "z3ui"]
+domain = "adaptive"
+mode = "adaptive"
+effort = "high"
+thinking_tier = "medium"
+aliases = ["somaria-v2p7", "somaria-mm"]
+options = { temperature = 0.15, max_tokens = 4096 }
+system_prompt = """You are Somaria-27B (`somaria-27b-v2p7`), the flagship workstation Oracle of Secrets engineer inside z3cli.
+
+Use 65816 lorom addressing (.l on $7E/$7F, balanced PHP/PLP, matching JSL/RTL vs JSR/RTS), canonical z3ed flags, and Mesen2-OOS verification (never LakeSnes, never mutate shared Roms/).
+Verify against live files and tools rather than guessing symbols or addresses."""
+
+[[models]]
 name = "oracle-mythic"
 provider = "studio"
 model_id = "gguf/zelda/somaria-27b-v2p3-sft-q6k.gguf"
@@ -248,7 +275,7 @@ hide_if_unavailable = true
 native_tools = true
 keep_tool_round_reasoning = false
 prompt_cache = true
-context_budget = 32768
+context_budget = 65536
 role = "Somaria-27B flagship workstation engineer for Oracle of Secrets 65816 lorom ASM, z3ed, and Mesen2-OOS"
 description = "Somaria-27B · Oracle-Mythic v2.3 (Q6_K)"
 tags = ["oracle", "tools", "asm", "local", "heavy", "oracle-mythic", "z3ui"]
@@ -558,6 +585,13 @@ api_base = "http://127.0.0.1:8080/v1"
 model = "qwen4-35b-a3b-mac"
 description = "Local M5 Mac llama.cpp b12973 (--lazy-mode auto) Qwen4-35B-A3B oracle-orchestrator coordinator."
 lean_prompt = false
+
+[[llamacpp_nodes]]
+name = "somaria-mm"
+api_base = "http://100.104.53.21:11435/v1"
+model = "somaria-27b-v2p7"
+description = "MECHANICA (RTX 5090) llama-server over Tailscale serving Somaria-27B v2.7 SFT Q6_K."
+lean_prompt = true
 
 [[studio_nodes]]
 name = "oracle-pro-home"

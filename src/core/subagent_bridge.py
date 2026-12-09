@@ -83,6 +83,8 @@ class SubagentBridge:
         entries: list[tuple[str, ModelConfig]] = []
         for name in sorted(self._models):
             model = self._models[name]
+            if model.visibility == "hidden" and not model.spawn_only:
+                continue
             if not (model.is_local or model.resolve_api_key()):
                 continue
             if name in blocked:
@@ -146,16 +148,16 @@ class SubagentBridge:
                             "tool_profile": {
                                 "type": "string",
                                 "description": (
-                                    "Optional tool profile override (e.g. 'nayru', "
-                                    "'farore', '*' for full surface). Defaults to "
+                                    "Optional tool profile override (e.g. 'oracle-pro', "
+                                    "'oracle', '*' for full surface). Defaults to "
                                     "the model's configured profile."
                                 ),
                             },
                             "max_rounds": {
                                 "type": "integer",
-                                "description": "Max tool-calling rounds (default 4).",
+                                "description": "Max tool-calling rounds (default 10).",
                                 "minimum": 1,
-                                "maximum": 12,
+                                "maximum": 20,
                             },
                         },
                         "required": ["model", "prompt"],
@@ -230,8 +232,8 @@ class SubagentBridge:
         model_name = str(arguments.get("model", "")).strip()
         prompt = str(arguments.get("prompt", "")).strip()
         tool_profile = str(arguments.get("tool_profile", "") or "")
-        max_rounds = int(arguments.get("max_rounds", 4) or 4)
-        max_rounds = max(1, min(max_rounds, 12))
+        max_rounds = int(arguments.get("max_rounds", 10) or 10)
+        max_rounds = max(1, min(max_rounds, 20))
 
         if not model_name:
             return "Error: 'model' is required"

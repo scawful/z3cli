@@ -2,33 +2,41 @@ import Foundation
 
 /// Session permission mode reported by `z3cli --serve` (`/permission-mode`).
 public enum ZRPermissionMode: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case autoRead = "auto-read"
     case manual
     case acceptEdits = "accept-edits"
     case plan
+    case bypass
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .manual: return "Ask"
+        case .autoRead: return "Auto Read"
+        case .manual: return "Ask All"
         case .acceptEdits: return "Accept Edits"
         case .plan: return "Plan"
+        case .bypass: return "Bypass"
         }
     }
 
     public var detail: String {
         switch self {
+        case .autoRead: return "Read-only tools run silently; writes and shell commands ask inline."
         case .manual: return "Every tool call asks before it runs."
         case .acceptEdits: return "Workspace file edits run without asking. Each is checkpointed for rewind."
         case .plan: return "Writes are blocked. The model answers with a plan."
+        case .bypass: return "All tools auto-approve for unattended queued runs (still checkpointed)."
         }
     }
 
     public var symbol: String {
         switch self {
+        case .autoRead: return "eye.fill"
         case .manual: return "hand.raised"
         case .acceptEdits: return "pencil.and.list.clipboard"
         case .plan: return "list.bullet.rectangle"
+        case .bypass: return "bolt.shield"
         }
     }
 }

@@ -167,8 +167,18 @@ def _extract_tool_anchor(tool_name: str, result: str) -> str:
     return tool_name
 
 
+# `Menu/x.asm:92`, `Menu/x.asm` (line 3), `x.json` (lines 653-664)
+_FILE_LINE_CITATION_RE = re.compile(
+    r"[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,6}`?(?::\d+|\s*\(lines?\s+\d+)"
+)
+
+
 def _ensure_tool_evidence_anchor(content: str, tool_results: list[tuple[str, str]]) -> str:
     if not tool_results:
+        return content
+    # An answer that already cites file:line evidence is grounded; prefixing the
+    # last tool result (often an empty search) would misstate what it rests on.
+    if _FILE_LINE_CITATION_RE.search(content):
         return content
     tool_name, result = tool_results[-1]
     anchor = _extract_tool_anchor(tool_name, result)

@@ -122,6 +122,7 @@ from app.write_review import (
     prepare_write_context, restore_write_context,
 )
 from app.checkpoints import CheckpointStore
+from core.task_lanes import TaskLaneStore, VALID_TASK_STATUSES, build_dispatch_prompt
 from core.permission_modes import (
     DEFAULT_PERMISSION_MODE, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODES,
     bridge_declares_write, decide_permission, normalize_permission_mode,
@@ -135,8 +136,8 @@ from core.tool_bridge import ToolBridge
 from app.tooling import connect_tool_bridge, wrap_bridge_for_model
 from app.turn_runner import TurnSink, run_budgeted_chat_request
 
-DEFAULT_PERMISSION_WAIT_TIMEOUT_S = float(os.environ.get("Z3CLI_TOOL_PERMISSION_TIMEOUT_S", "45"))
-DEFAULT_REVIEW_WAIT_TIMEOUT_S = float(os.environ.get("Z3CLI_TOOL_REVIEW_TIMEOUT_S", "90"))
+DEFAULT_PERMISSION_WAIT_TIMEOUT_S = float(os.environ.get("Z3CLI_TOOL_PERMISSION_TIMEOUT_S", "300"))
+DEFAULT_REVIEW_WAIT_TIMEOUT_S = float(os.environ.get("Z3CLI_TOOL_REVIEW_TIMEOUT_S", "300"))
 DEFAULT_MODEL_RETRY_MAX = int(os.environ.get("Z3CLI_MODEL_RETRY_MAX", "2"))
 DEFAULT_MODEL_RETRY_BACKOFF_BASE_S = float(os.environ.get("Z3CLI_MODEL_RETRY_BACKOFF_BASE_S", "0.75"))
 DEFAULT_TOOL_EXEC_TIMEOUT_S = float(os.environ.get("Z3CLI_TOOL_EXEC_TIMEOUT_S", "120"))
@@ -603,7 +604,7 @@ class ServeState:
         self.models, self.routers = {}, {}
         self.active_model = DEFAULT_ACTIVE_MODEL
         self.temperature = 0.2
-        self.max_tokens = 1024
+        self.max_tokens = 4096
         self.mode = "manual"
         self.workspace = DEFAULT_WORKSPACE
         self.rom_path: Path | None = DEFAULT_ROM
@@ -759,6 +760,11 @@ class ServeState:
                 models=self.models,
                 prompt_enricher=lambda prompt, model: _enrich_prompt_with_workspace_context(self, prompt, model=model),
                 system_context_resolver=lambda model, prompt: _build_subagent_system_context(self, model, prompt),
+                local_backend_resolver=lambda: (
+                    self.backend_name,
+                    self.api_base,
+                    self.llamacpp_model if self.backend_name == "llamacpp" else "",
+                ),
             )
         else:
             # Keep the runner's bridge reference in sync with state
@@ -1411,7 +1417,7 @@ def parse_serve_args(args: list[str]) -> argparse.Namespace:
     parser.add_argument("--orchestrator", default="", help="Model to use as orchestrator planner (empty = auto-select)")
     parser.add_argument("--broadcast-models", default=",".join(DEFAULT_BROADCAST_MODELS))
     parser.add_argument("--temperature", type=float, default=0.2)
-    parser.add_argument("--max-tokens", type=int, default=1024)
+    parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--tools", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--lsp-context", choices=LSP_CONTEXT_MODES, default="auto")
     parser.add_argument("--auto-load", action=argparse.BooleanOptionalAction, default=True)
@@ -2761,6 +2767,76 @@ async def handle_command(state: ServeState, req_id: int, params: dict) -> None:
         _respond(req_id, result={"checkpoints": state.checkpoints.list()})
         return
 
+    if cmd == "/tasks":
+        store = TaskLaneStore()
+        _respond(req_id, result={"tasks": [t.to_dict() for t in store.list()], "path": str(store.path)})
+        return
+
+    if cmd == "/task-run":
+        if not args:
+            _respond(req_id, error="Usage: /task-run <task-id> [extra note]")
+            return
+        store = TaskLaneStore()
+        task_id = str(args[0]).strip()
+        extra_note = " ".join(str(a) for a in args[1:]).strip()
+        session_id = Path(state.session.path).stem if getattr(state.session, "path", None) else ""
+        item = store.mark_running(task_id, session_id=session_id)
+        if item is None:
+            _respond(req_id, error=f"Unknown task id: {task_id}")
+            return
+        prompt = build_dispatch_prompt(item, extra_note=extra_note)
+        _respond(req_id, result={"task": item.to_dict(), "prompt": prompt})
+        return
+
+    if cmd == "/task-handoff":
+        if len(args) < 2:
+            _respond(req_id, error="Usage: /task-handoff <task-id> <status> <summary...>")
+            return
+        store = TaskLaneStore()
+        task_id = str(args[0]).strip()
+        maybe_status = str(args[1]).strip().lower()
+        if maybe_status in VALID_TASK_STATUSES:
+            status = maybe_status
+            summary = " ".join(str(a) for a in args[2:]).strip()
+        else:
+            status = "needs_review"
+            summary = " ".join(str(a) for a in args[1:]).strip()
+        session_id = Path(state.session.path).stem if getattr(state.session, "path", None) else ""
+        item = store.record_handoff(task_id, summary=summary, status=status, session_id=session_id)
+        if item is None:
+            _respond(req_id, error=f"Unknown task id: {task_id}")
+            return
+        _respond(req_id, result={"task": item.to_dict()})
+        return
+
+    if cmd == "/task-status":
+        if len(args) < 2:
+            _respond(req_id, error=f"Usage: /task-status <task-id> <{'|'.join(VALID_TASK_STATUSES)}>")
+            return
+        store = TaskLaneStore()
+        item = store.set_status(str(args[0]).strip(), str(args[1]).strip().lower())
+        if item is None:
+            _respond(req_id, error="Invalid task id or status")
+            return
+        _respond(req_id, result={"task": item.to_dict()})
+        return
+
+    if cmd == "/task-add":
+        raw = " ".join(str(a) for a in args).strip()
+        if "::" not in raw:
+            _respond(req_id, error="Usage: /task-add <lane> <title> :: <prompt>")
+            return
+        left, prompt_part = raw.split("::", 1)
+        left_parts = left.strip().split(None, 1)
+        if len(left_parts) < 2:
+            _respond(req_id, error="Usage: /task-add <lane> <title> :: <prompt>")
+            return
+        lane, title = left_parts[0], left_parts[1]
+        store = TaskLaneStore()
+        item = store.create(title=title, lane=lane, initial_prompt=prompt_part.strip())
+        _respond(req_id, result={"task": item.to_dict()})
+        return
+
     if cmd == "/rewind":
         flags = {"--force", "force"}
         force = any(str(arg).lower() in flags for arg in args)
@@ -3242,7 +3318,7 @@ async def handle_command(state: ServeState, req_id: int, params: dict) -> None:
         # Collect the prompt from remaining args, stripping out any flags
         prompt_parts: list[str] = []
         tool_profile_override = ""
-        max_rounds = 4
+        max_rounds = 12
         i = 1
         while i < len(args):
             arg = str(args[i])

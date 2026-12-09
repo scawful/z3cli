@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import io
 import json
 import tempfile
@@ -62,6 +63,18 @@ class HeadlessArgTests(unittest.TestCase):
         self.assertEqual(parsed.output, "text")
         self.assertEqual(parsed.tool_policy, "deny")
         self.assertEqual(backend_args, ["--model", "nayru", "--no-tools"])
+
+    def test_permission_mode_defaults_to_manual_and_normalizes_aliases(self) -> None:
+        parsed, backend_args = parse_headless_args(["--prompt", "hi", "--model", "nayru"])
+        self.assertEqual(parsed.permission_mode, "manual")
+        parsed, backend_args = parse_headless_args(["--prompt", "hi", "--permission-mode", "auto_read"])
+        self.assertEqual(parsed.permission_mode, "auto-read")
+        self.assertEqual(backend_args, [])
+
+    def test_unknown_permission_mode_is_a_usage_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                parse_headless_args(["--prompt", "hi", "--permission-mode", "yolo"])
 
     def test_headless_flag_defaults_to_jsonl(self) -> None:
         parsed, _ = parse_headless_args(["--headless", "--prompt=hi", "--tool-policy", "allow"])
@@ -294,7 +307,9 @@ class RunHeadlessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, EXIT_ANSWERED)
         self.assertEqual(len(engine.captured_kwargs), 1)
         self.assertEqual(engine.captured_kwargs[0]["temperature"], 0.2)
-        self.assertEqual(engine.captured_kwargs[0]["max_tokens"], 1024)
+        # --backend llamacpp now honours the registered model's options; the
+        # default llamacpp model (oracle-fast) registers max_tokens = 2048.
+        self.assertEqual(engine.captured_kwargs[0]["max_tokens"], 2048)
 
 
 if __name__ == "__main__":

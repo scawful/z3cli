@@ -191,7 +191,7 @@ class MCPRoutingSplitTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(caps["workspace"], workspace)
         self.assertEqual(
             [tool["function"]["name"] for tool in caps["workspace"].get_openai_tools()],
-            ["workspace_read"],
+            ["workspace_read", "workspace_search", "workspace_shell"],
         )
 
     async def test_connect_tool_bridge_gives_z3ed_priority_over_mcp_collisions(self) -> None:

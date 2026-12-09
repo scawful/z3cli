@@ -4,6 +4,7 @@ import ZeldaRemoteCore
 
 enum WorkspaceSection: String, CaseIterable, Identifiable {
     case chat
+    case tasks
     case evals
     case logs
 
@@ -12,6 +13,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .chat: return "Chat"
+        case .tasks: return "Task Lanes"
         case .evals: return "Eval Lab"
         case .logs: return "Diagnostics"
         }
@@ -20,6 +22,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .chat: return "bubble.left.and.text.bubble.right.fill"
+        case .tasks: return "list.bullet.rectangle.portrait.fill"
         case .evals: return "checkmark.seal.fill"
         case .logs: return "terminal.fill"
         }
@@ -33,6 +36,7 @@ struct MainWorkspaceView: View {
     /// The active tab's backend. Passed separately so this view observes it directly.
     @ObservedObject var backendStore: BackendStore
     @ObservedObject var evalStore: EvalRunnerStore
+    @ObservedObject var taskLaneStore: ZRTaskLaneStore
     @ObservedObject var localServer: LocalQwenServerManager
     @Binding var selectedSection: WorkspaceSection
     @Binding var showInspector: Bool
@@ -41,11 +45,26 @@ struct MainWorkspaceView: View {
     @Environment(\.studioTheme) private var theme
     @State private var editingProfile: HarnessProfile?
     @State private var isCreatingProfile = false
+    @State private var showRecentChats = true
+    @State private var recentChatsFilter = ""
+    @State private var recentSessions: [LocalSessionSummary] = []
+    @State private var copiedSessionID: String?
+    @State private var showWorkspaceBrowser = false
+    @State private var showLocalRuntime = false
+    @State private var pendingTaskRun: ZRTaskLaneItem?
+    @State private var pendingTaskQueue: ZRTaskLaneItem?
+
+    private struct LocalSessionSummary: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let modified: Date
+        let sizeKB: Int
+    }
 
     var body: some View {
         NavigationSplitView {
             sidebarView
-                .navigationSplitViewColumnWidth(min: 248, ideal: 268, max: 320)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 256, max: 320)
         } detail: {
             detailView
                 .background(theme.canvas)
@@ -75,19 +94,6 @@ struct MainWorkspaceView: View {
                 isCreatingProfile = false
             }
             .environment(\.studioTheme, theme)
-        }
-        .sheet(isPresented: Binding(
-            get: { backendStore.pendingPermission != nil },
-            set: { presented in
-                if !presented, backendStore.pendingPermission != nil {
-                    Task { try? await backendStore.denyTool() }
-                }
-            }
-        )) {
-            if let perm = backendStore.pendingPermission {
-                PermissionApprovalSheet(permission: perm, store: backendStore)
-                    .environment(\.studioTheme, theme)
-            }
         }
         .sheet(isPresented: Binding(
             get: { backendStore.pendingReview != nil },
@@ -161,13 +167,57 @@ struct MainWorkspaceView: View {
             Divider().overlay(theme.border)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
                     navSection
-                    workspaceSection
-                    localRuntimeCard
                     harnessProfilesSection
+
+                    DisclosureGroup(isExpanded: $showRecentChats) {
+                        recentChatsSection
+                            .padding(.top, 6)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("RECENT CHATS")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(theme.textMuted)
+                            Spacer()
+                            Button {
+                                reloadRecentSessions()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(theme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Refresh Chat History")
+                        }
+                    }
+
+                    DisclosureGroup(isExpanded: $showWorkspaceBrowser) {
+                        workspaceSection
+                            .padding(.top, 6)
+                    } label: {
+                        Text("ORACLE WORKSPACE")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(theme.textMuted)
+                    }
+
+                    DisclosureGroup(isExpanded: $showLocalRuntime) {
+                        localRuntimeCard
+                            .padding(.top, 6)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("LOCAL M5 RUNTIME")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(theme.textMuted)
+                            StatusDot(color: runtimeColor, size: 6)
+                        }
+                    }
                 }
                 .padding(12)
+            }
+            .onAppear { reloadRecentSessions() }
+            .onChange(of: backendStore.messages.count) { _, _ in
+                reloadRecentSessions()
             }
         }
         .background(theme.sidebar)
@@ -261,6 +311,115 @@ struct MainWorkspaceView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private var recentChatsSection: some View {
+        let query = recentChatsFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = query.isEmpty
+            ? recentSessions
+            : recentSessions.filter {
+                $0.title.lowercased().contains(query) || $0.id.lowercased().contains(query)
+            }
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField("Filter chats or ID…", text: $recentChatsFilter)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .font(.system(size: 11))
+
+            if filtered.isEmpty {
+                Text("No saved sessions yet")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.textMuted)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(filtered.prefix(10)) { item in
+                        HStack(spacing: 6) {
+                            Button {
+                                Task {
+                                    if !backendStore.connectionState.isLive,
+                                       let selected = profileStore.selectedProfile
+                                    {
+                                        await backendStore.connect(profile: selected)
+                                    }
+                                    _ = try? await backendStore.sendCommand(cmd: "/resume", args: [item.id])
+                                    selectedSection = .chat
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.title)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(theme.textPrimary)
+                                        .lineLimit(1)
+                                    Text("\(item.sizeKB) KB · \(item.modified.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(theme.textMuted)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Resume session \(item.id)")
+
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(item.id, forType: .string)
+                                copiedSessionID = item.id
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                                    if copiedSessionID == item.id { copiedSessionID = nil }
+                                }
+                            } label: {
+                                Image(systemName: copiedSessionID == item.id ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(copiedSessionID == item.id ? theme.success : theme.textMuted)
+                                    .frame(width: 22, height: 22)
+                                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Copy Chat ID: \(item.id)")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.border, lineWidth: 1))
+                    }
+                }
+            }
+        }
+    }
+
+    private func reloadRecentSessions() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/share/z3cli/sessions", isDirectory: true)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            recentSessions = []
+            return
+        }
+        let items: [LocalSessionSummary] = urls
+            .filter { $0.pathExtension == "jsonl" }
+            .compactMap { url in
+                let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                let mod = vals?.contentModificationDate ?? .distantPast
+                let kb = max(1, (vals?.fileSize ?? 0) / 1024)
+                let stem = url.deletingPathExtension().lastPathComponent
+                let parts = stem.split(separator: "_", maxSplits: 3, omittingEmptySubsequences: false)
+                let rawSlug = parts.count >= 4 ? String(parts[3]) : stem
+                let cleanTitle = rawSlug
+                    .replacingOccurrences(of: "-", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return LocalSessionSummary(
+                    id: stem,
+                    title: cleanTitle.isEmpty ? stem : cleanTitle.prefix(1).uppercased() + cleanTitle.dropFirst(),
+                    modified: mod,
+                    sizeKB: kb
+                )
+            }
+            .sorted { $0.modified > $1.modified }
+        recentSessions = Array(items.prefix(25))
     }
 
     private var workspaceSection: some View {
@@ -438,9 +597,35 @@ struct MainWorkspaceView: View {
                 ChatWorkspaceView(
                     profileStore: profileStore,
                     backendStore: backendStore,
-                    sessions: sessions
+                    sessions: sessions,
+                    taskLaneStore: taskLaneStore,
+                    pendingTaskRun: $pendingTaskRun,
+                    pendingTaskQueue: $pendingTaskQueue
                 )
             }
+        case .tasks:
+            TaskLanesView(
+                taskStore: taskLaneStore,
+                onRunTask: { task in
+                    pendingTaskRun = task
+                    selectedSection = .chat
+                },
+                onQueueTask: { task in
+                    pendingTaskQueue = task
+                    selectedSection = .chat
+                },
+                onResumeSession: { sid in
+                    Task {
+                        if !backendStore.connectionState.isLive,
+                           let selected = profileStore.selectedProfile
+                        {
+                            await backendStore.connect(profile: selected)
+                        }
+                        _ = try? await backendStore.sendCommand(cmd: "/resume", args: [sid])
+                        selectedSection = .chat
+                    }
+                }
+            )
         case .evals:
             EvalRunnerView(
                 profileStore: profileStore,

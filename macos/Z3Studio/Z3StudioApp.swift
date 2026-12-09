@@ -9,6 +9,7 @@ struct Z3StudioApp: App {
     @StateObject private var profileStore = HarnessProfileStore()
     @StateObject private var sessions = StudioSessionStore()
     @StateObject private var evalStore = EvalRunnerStore()
+    @StateObject private var taskLaneStore = ZRTaskLaneStore()
     @StateObject private var localServer = LocalQwenServerManager()
 
     @StateObject private var zoom = StudioZoomModel()
@@ -30,16 +31,16 @@ struct Z3StudioApp: App {
                     sessions: sessions,
                     backendStore: sessions.activeBackend,
                     evalStore: evalStore,
+                    taskLaneStore: taskLaneStore,
                     localServer: localServer,
                     selectedSection: $selectedSection,
                     showInspector: $showInspector,
                     showCommandPalette: $showCommandPalette
                 )
-                .id(sessions.activeTabID)
                 .environment(\.studioTheme, activeTheme.palette)
                 .preferredColorScheme(.dark)
             }
-            .frame(minWidth: 1080, minHeight: 700)
+            .frame(minWidth: 780, minHeight: 540)
             .onAppear { StudioZoomMonitor.shared.bind(zoom) }
             .task {
                 await localServer.refreshStatus()
@@ -57,10 +58,12 @@ struct Z3StudioApp: App {
             CommandMenu("Workspace") {
                 Button("Chat & Subagents") { selectedSection = .chat }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("Eval Lab") { selectedSection = .evals }
+                Button("Task Lanes") { selectedSection = .tasks }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("Diagnostics & Stderr") { selectedSection = .logs }
+                Button("Eval Lab") { selectedSection = .evals }
                     .keyboardShortcut("3", modifiers: .command)
+                Button("Diagnostics & Stderr") { selectedSection = .logs }
+                    .keyboardShortcut("4", modifiers: .command)
                 Divider()
                 Button("New Session") {
                     Task { try? await sessions.activeBackend.newSession() }
@@ -82,6 +85,10 @@ struct Z3StudioApp: App {
                     showCommandPalette = true
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                Button("Stop Generation") {
+                    Task { try? await sessions.activeBackend.cancelStream() }
+                }
+                .keyboardShortcut(".", modifiers: .command)
                 Button("Restart Active Harness") {
                     Task { await sessions.activeBackend.restartActiveHarness() }
                 }
@@ -185,13 +192,18 @@ private struct StudioZoomedRoot<Content: View>: View {
     var zoom: Double
     @ViewBuilder var content: () -> Content
 
+    @ViewBuilder
     var body: some View {
-        GeometryReader { proxy in
-            let scale = CGFloat(StudioZoom.clamped(zoom))
+        let scale = CGFloat(StudioZoom.clamped(zoom))
+        if abs(scale - 1.0) < 0.001 {
             content()
-                .frame(width: proxy.size.width / scale, height: proxy.size.height / scale)
-                .scaleEffect(scale, anchor: .topLeading)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+        } else {
+            GeometryReader { proxy in
+                content()
+                    .frame(width: proxy.size.width / scale, height: proxy.size.height / scale)
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            }
         }
     }
 }

@@ -64,8 +64,6 @@ ROLLOUT_GATES_PATH = _default_rollout_gates_path()
 
 ZELDA_MCP_SERVERS = {
     "afs",
-    "book-of-mudora",
-    "hyrule-historian",
     "yaze-debugger",
     "yaze-editor",
 }

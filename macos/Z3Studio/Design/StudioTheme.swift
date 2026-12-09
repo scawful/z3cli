@@ -5,6 +5,7 @@ enum Z3ThemeName: String, CaseIterable, Identifiable, Sendable {
     case labrynna
     case twilight
     case subrosia
+    case highContrast
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum Z3ThemeName: String, CaseIterable, Identifiable, Sendable {
         case .labrynna: return "Labrynna"
         case .twilight: return "Twilight"
         case .subrosia: return "Subrosia"
+        case .highContrast: return "High Contrast"
         }
     }
 
@@ -88,8 +90,26 @@ enum Z3ThemeName: String, CaseIterable, Identifiable, Sendable {
                 border: Color.white.opacity(0.08),
                 borderStrong: Color(hex: 0xF87171).opacity(0.38),
                 textPrimary: Color(hex: 0xFDF2EE),
-                textSecondary: Color(hex: 0xC4A7A3),
-                textMuted: Color(hex: 0x856A68)
+                textSecondary: Color(hex: 0xCEB4B0),
+                textMuted: Color(hex: 0x9B807E)
+            )
+        case .highContrast:
+            return StudioPalette(
+                name: self,
+                primary: Color(hex: 0xFFE066),
+                accent: Color(hex: 0x5CE1E6),
+                canvas: Color(hex: 0x050608),
+                sidebar: Color(hex: 0x0A0C10),
+                surface: Color(hex: 0x11151C),
+                surfaceElevated: Color(hex: 0x191F29),
+                codeBackground: Color(hex: 0x030406),
+                composerBackground: Color(hex: 0x0E1218),
+                userBubble: Color(hex: 0x1A2230),
+                border: Color.white.opacity(0.24),
+                borderStrong: Color(hex: 0xFFE066).opacity(0.75),
+                textPrimary: Color(hex: 0xFFFFFF),
+                textSecondary: Color(hex: 0xD6DEEB),
+                textMuted: Color(hex: 0xA8B5C9)
             )
         }
     }

@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -3096,14 +3096,31 @@ def resolve_targets_with_reason(
     profile_domain, profile_mode, profile_effort = _infer_prompt_profiles(prompt)
 
     if backend_name == "llamacpp":
-        target = ModelConfig(
-            name=llamacpp_model,
-            model_id=llamacpp_model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            role="fast local main model",
-            tools_enabled=True,
-        )
+        registered = models.get(llamacpp_model)
+        if registered is not None:
+            effective_max_tokens = (
+                registered.max_tokens
+                if (max_tokens in (1024, 4096) and registered.max_tokens > 0)
+                else max_tokens
+            )
+            target = dataclass_replace(
+                registered,
+                provider="llamacpp",
+                model_id=registered.model_id or llamacpp_model,
+                temperature=temperature,
+                max_tokens=effective_max_tokens,
+                tools_enabled=True,
+            )
+        else:
+            target = ModelConfig(
+                name=llamacpp_model,
+                model_id=llamacpp_model,
+                provider="llamacpp",
+                temperature=temperature,
+                max_tokens=max_tokens,
+                role="fast local main model",
+                tools_enabled=True,
+            )
         return [target], [
             RoutingDecision(
                 target=target.name,

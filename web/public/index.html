@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="hyrule">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Z3Studio · Oracle of Secrets Harness</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand-header">
+        <div class="brand-title-row">
+          <svg class="triforce-icon" viewBox="0 0 36 32" aria-hidden="true">
+            <polygon points="18,1 26,15 10,15" />
+            <polygon points="10,16 18,30 2,30" />
+            <polygon points="26,16 34,30 18,30" />
+          </svg>
+          <div>
+            <div class="brand-name">Z3Studio</div>
+            <div class="brand-sub">Oracle Harness · MM</div>
+          </div>
+        </div>
+        <div class="palette-dots" title="Switch Zelda Palette">
+          <button class="dot dot-hyrule active" data-palette="hyrule" title="Hyrule"></button>
+          <button class="dot dot-labrynna" data-palette="labrynna" title="Labrynna"></button>
+          <button class="dot dot-twilight" data-palette="twilight" title="Twilight"></button>
+          <button class="dot dot-subrosia" data-palette="subrosia" title="Subrosia"></button>
+        </div>
+      </div>
+
+      <!-- Connection & Model Card -->
+      <section class="panel-card">
+        <div class="panel-row">
+          <span class="status-pill">
+            <span id="status-dot" class="status-dot connecting"></span>
+            <span id="status-label">Connecting…</span>
+          </span>
+          <button id="btn-reconnect" class="btn-ghost btn-xs" title="Reconnect z3cli --serve">Reconnect</button>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="meta-key">Model</span>
+            <span id="meta-model" class="meta-val mono">somaria-27b-v2p7</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-key">Backend</span>
+            <span id="meta-backend" class="meta-val mono">llamacpp</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-key">Workspace</span>
+            <span id="meta-workspace" class="meta-val mono truncate">—</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-key">ROM</span>
+            <span id="meta-rom" class="meta-val mono truncate">—</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Permission Mode -->
+      <section class="panel-card">
+        <div class="section-label">Permission Mode</div>
+        <div class="seg-control" id="perm-mode-group">
+          <button data-mode="auto-read" class="active" title="Auto-approve read tools, ask inline on writes">Auto Read</button>
+          <button data-mode="accept-edits" title="Auto-approve workspace edits (checkpointed)">Edits</button>
+          <button data-mode="plan" title="Read-only planning mode">Plan</button>
+          <button data-mode="bypass" title="Auto-approve all tools for unattended queue">Bypass</button>
+        </div>
+        <div class="quick-actions">
+          <button class="btn-chip" data-cmd="/status">/status</button>
+          <button class="btn-chip" data-cmd="/tools">/tools</button>
+          <button class="btn-chip" data-cmd="/checkpoints">/checkpoints</button>
+          <button class="btn-chip" data-cmd="/clear">/clear</button>
+        </div>
+      </section>
+
+      <!-- Real Oracle of Secrets Task Queue -->
+      <section class="panel-card">
+        <div class="panel-row">
+          <div class="section-label">Oracle Task Queue</div>
+          <button id="btn-queue-all" class="btn-ghost btn-xs" title="Queue all 6 real OoS tasks">+ All</button>
+        </div>
+        <div id="sidebar-task-list" class="task-list"></div>
+      </section>
+
+      <!-- Workspace File Browser -->
+      <section class="panel-card browser-card">
+        <div class="panel-row">
+          <div class="section-label">Oracle Workspace</div>
+          <button id="btn-refresh-files" class="btn-ghost btn-xs" title="Refresh files">↻</button>
+        </div>
+        <div id="file-breadcrumb" class="breadcrumb mono">/</div>
+        <div id="file-list" class="file-list"></div>
+      </section>
+    </aside>
+
+    <!-- Main Chat Workspace -->
+    <main class="main-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="model-badge" id="topbar-model">somaria-27b-v2p7</span>
+          <span class="topbar-hint" id="topbar-route">MM RTX 5090 · 32K ctx</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-new-chat" class="btn-ghost btn-sm">New Chat</button>
+        </div>
+      </header>
+
+      <!-- Messages Scroll Container -->
+      <div id="chat-scroll" class="chat-scroll">
+        <div id="chat-column" class="chat-column">
+          <!-- Empty State Hero -->
+          <div id="empty-hero" class="empty-hero">
+            <svg class="hero-triforce" viewBox="0 0 36 32" aria-hidden="true">
+              <polygon points="18,1 26,15 10,15" />
+              <polygon points="10,16 18,30 2,30" />
+              <polygon points="26,16 34,30 18,30" />
+            </svg>
+            <h1>Z3Studio · Oracle of Secrets</h1>
+            <p>Connected to <strong>Somaria-27B v2.7</strong> on MECHANICA · Lean toolset (no retired Historian/Mudora) · Auto-Read default.</p>
+            <div id="starter-grid" class="starter-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Inline Non-Blocking Permission Bar -->
+      <div id="permission-banner" class="inline-perm-wrap hidden">
+        <div class="inline-perm-bar">
+          <div class="perm-info">
+            <span class="perm-badge">APPROVAL</span>
+            <span id="perm-detail" class="perm-detail mono"></span>
+            <button id="btn-toggle-perm-args" class="btn-ghost btn-xs">Args</button>
+          </div>
+          <div class="perm-actions">
+            <button class="btn-ghost btn-xs" data-decision="deny-once">Deny</button>
+            <button class="btn-secondary btn-xs" data-decision="allow-session">Allow Session</button>
+            <button class="btn-primary btn-xs" data-decision="allow-once">Allow</button>
+          </div>
+        </div>
+        <pre id="perm-args" class="perm-args mono hidden"></pre>
+      </div>
+
+      <!-- Live Task Queue Strip -->
+      <div id="queue-strip" class="queue-strip-wrap hidden">
+        <div class="queue-strip">
+          <div class="queue-head">
+            <span id="queue-status" class="queue-title">Task Queue</span>
+            <div class="queue-controls">
+              <button id="btn-run-queue" class="btn-primary btn-xs">Run Queue</button>
+              <button id="btn-pause-queue" class="btn-secondary btn-xs hidden">Pause</button>
+              <button id="btn-clear-queue" class="btn-ghost btn-xs">Clear</button>
+            </div>
+          </div>
+          <div id="queue-chips" class="queue-chips"></div>
+        </div>
+      </div>
+
+      <!-- Composer -->
+      <footer class="composer-wrap">
+        <div class="composer-box">
+          <textarea
+            id="composer-input"
+            rows="1"
+            placeholder="Ask Somaria-27B about Oracle of Secrets, 65816 ASM, or run a /command… (Enter to send, Shift+Enter for newline)"
+          ></textarea>
+          <div class="composer-actions">
+            <button id="btn-stop" class="btn-danger btn-sm hidden">Stop</button>
+            <button id="btn-send" class="btn-primary btn-sm">Send ↵</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- File Preview Modal -->
+  <div id="file-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span id="modal-file-path" class="mono"></span>
+        <div class="modal-header-actions">
+          <button id="btn-insert-file-ref" class="btn-secondary btn-xs">Reference in Chat</button>
+          <button id="btn-close-modal" class="btn-ghost btn-xs">Close</button>
+        </div>
+      </div>
+      <pre id="modal-file-content" class="modal-code mono"></pre>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -393,6 +393,14 @@ public final class BackendStore: ObservableObject {
             }
         case .message:
             var msg = ZRMessage.fromNotificationParams(params)
+            if msg.role == "user",
+               let lastIdx = messages.lastIndex(where: { $0.role == "user" }),
+               messages[lastIdx].content == msg.content,
+               abs(messages[lastIdx].timestamp - msg.timestamp) < 30
+            {
+                messages[lastIdx] = msg
+                return
+            }
             if msg.role == "assistant" {
                 if msg.thinking == nil && !streamingThinking.isEmpty {
                     msg = ZRMessage(

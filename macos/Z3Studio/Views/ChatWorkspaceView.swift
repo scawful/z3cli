@@ -6,12 +6,26 @@ struct ChatWorkspaceView: View {
     @ObservedObject var profileStore: HarnessProfileStore
     @ObservedObject var backendStore: BackendStore
     @ObservedObject var sessions: StudioSessionStore
+    @ObservedObject var taskLaneStore: ZRTaskLaneStore
+    @Binding var pendingTaskRun: ZRTaskLaneItem?
+    @Binding var pendingTaskQueue: ZRTaskLaneItem?
 
     @Environment(\.studioTheme) private var theme
     @State private var input = ""
     @State private var modelOverride = ""
     @State private var showSubagents = true
     @State private var pendingRewind: ZRCheckpoint?
+    @State private var taskQueue: [QueuedOracleTask] = []
+    @State private var queueRunning = false
+    @State private var activeTrackedTaskID: String?
+    @State private var showPermArgs = false
+
+    private struct QueuedOracleTask: Identifiable, Equatable {
+        let id = UUID()
+        let taskID: String?
+        let title: String
+        let prompt: String
+    }
 
     private let modes = ["manual", "adaptive", "orchestrator", "hybrid", "trace", "debug", "author"]
 
@@ -82,9 +96,50 @@ struct ChatWorkspaceView: View {
                 subagentLaneDrawer
             }
 
+            if let perm = backendStore.pendingPermission {
+                inlinePermissionBar(perm)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+            }
+
+            if !taskQueue.isEmpty {
+                taskQueueStrip
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+            }
+
             composerDock
         }
         .background(theme.canvas)
+        .onChange(of: backendStore.connectionState) { _, newState in
+            if newState == .ready {
+                Task {
+                    if backendStore.permissionMode == .manual {
+                        try? await backendStore.setPermissionMode(.autoRead)
+                    }
+                    if queueRunning && !taskQueue.isEmpty && !backendStore.isStreaming {
+                        await runNextQueuedTask()
+                    }
+                }
+            }
+        }
+        .onChange(of: backendStore.isStreaming) { wasStreaming, nowStreaming in
+            if wasStreaming && !nowStreaming {
+                captureHandoffForActiveTask()
+                if queueRunning && !taskQueue.isEmpty && isConnected {
+                    Task { await runNextQueuedTask() }
+                }
+            }
+        }
+        .onAppear {
+            consumePendingTaskBindings()
+        }
+        .onChange(of: pendingTaskRun) { _, _ in
+            consumePendingTaskBindings()
+        }
+        .onChange(of: pendingTaskQueue) { _, _ in
+            consumePendingTaskBindings()
+        }
         .onChange(of: sessions.pendingComposerText) { _, newValue in
             guard let text = newValue else { return }
             input += (input.isEmpty || input.hasSuffix(" ") ? "" : " ") + text
@@ -555,46 +610,60 @@ struct ChatWorkspaceView: View {
             }
 
             LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                columns: [GridItem(.adaptive(minimum: 270), spacing: 12)],
                 spacing: 12
             ) {
                 ForEach(ZeldaWorkflows.presets) { preset in
-                    Button {
-                        if isConnected {
-                            input = preset.prompt
-                        } else if let selected = profileStore.selectedProfile {
-                            input = preset.prompt
-                            Task { await backendStore.connect(profile: selected) }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: iconForPreset(preset.id))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.primary)
+                            Text(preset.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(1)
+                            Spacer()
                         }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Image(systemName: iconForPreset(preset.id))
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(theme.primary)
-                                Text(preset.title)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(theme.textPrimary)
-                                Spacer()
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(theme.textMuted)
+                        Text(preset.prompt)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        HStack(spacing: 6) {
+                            Button {
+                                runPresetNow(preset)
+                            } label: {
+                                Label("Run", systemImage: "play.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
                             }
-                            Text(preset.prompt)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(theme.textSecondary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.primary)
+                            .foregroundStyle(Color.black)
+                            .controlSize(.small)
+
+                            Button {
+                                enqueueTask(title: preset.title, prompt: preset.prompt)
+                            } label: {
+                                Label("Queue", systemImage: "plus.circle")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Spacer()
                         }
-                        .padding(13)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(theme.border, lineWidth: 1)
-                        )
                     }
-                    .buttonStyle(.plain)
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(theme.border, lineWidth: 1)
+                    )
                 }
             }
             .frame(maxWidth: 740)
@@ -741,12 +810,54 @@ struct ChatWorkspaceView: View {
                 )
 
                 HStack(spacing: 8) {
-                    modeMenuPill
                     permissionModePill
-                    if let cfg = backendStore.config, !cfg.models.isEmpty {
-                        modelMenuPill(cfg: cfg)
-                    }
                     presetsMenuPill
+
+                    Menu {
+                        Menu("Mode (\(backendStore.config?.mode ?? "manual"))") {
+                            ForEach(modes, id: \.self) { m in
+                                Button(m) {
+                                    Task { try? await backendStore.switchMode(m) }
+                                }
+                            }
+                        }
+                        if let cfg = backendStore.config, !cfg.models.isEmpty {
+                            Menu("Model (\(modelOverride.isEmpty ? cfg.activeModel : modelOverride))") {
+                                Button("Auto (\(cfg.activeModel))") { modelOverride = "" }
+                                Divider()
+                                ForEach(cfg.models) { m in
+                                    Button("\(m.name) — \(m.role)") {
+                                        modelOverride = m.name
+                                        if cfg.backend == "studio" {
+                                            Task { try? await backendStore.switchModel(m.name) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Compact Context (/compact)") {
+                            Task { _ = try? await backendStore.sendCommand(cmd: "/compact", args: []) }
+                        }
+                        .disabled(!isConnected)
+                        Button("Copy Latest Chat ID") {
+                            copyLatestSessionID()
+                        }
+                        Button("Copy Thread as Markdown") {
+                            copyFullThreadMarkdown()
+                        }
+                        .disabled(backendStore.messages.isEmpty)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(theme.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.06), in: Capsule())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Mode, Model, Compact & Copy Chat ID / Thread")
 
                     if canApprovePlan {
                         Button {
@@ -767,10 +878,6 @@ struct ChatWorkspaceView: View {
                     Spacer()
 
                     usageMeterPill
-
-                    Text("Return send · Shift+Return newline")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(theme.textMuted)
 
                     if backendStore.isStreaming {
                         Button {
@@ -875,23 +982,293 @@ struct ChatWorkspaceView: View {
     private var presetsMenuPill: some View {
         Menu {
             ForEach(ZeldaWorkflows.presets) { preset in
-                Button(preset.title) {
-                    input = preset.prompt
+                Button("+ Queue: \(preset.title)") {
+                    enqueueTask(title: preset.title, prompt: preset.prompt)
+                }
+            }
+            Divider()
+            Button("Queue All 6 Oracle Tasks") {
+                for preset in ZeldaWorkflows.presets {
+                    enqueueTask(title: preset.title, prompt: preset.prompt)
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "book.closed")
-                Text("Presets")
+                Image(systemName: "checklist")
+                Text(taskQueue.isEmpty ? "OoS Tasks" : "OoS Tasks (\(taskQueue.count))")
             }
             .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(theme.textSecondary)
+            .foregroundStyle(theme.primary)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(Color.white.opacity(0.06), in: Capsule())
+            .background(theme.primary.opacity(0.12), in: Capsule())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+    }
+
+    private func inlinePermissionBar(_ perm: ZRPendingPermission) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.warning)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(perm.server.isEmpty ? perm.name : "\(perm.server) · \(perm.name)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.textPrimary)
+                        .lineLimit(1)
+                    Text("Approval needed before running this tool")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.textSecondary)
+                }
+                Spacer()
+                Button(showPermArgs ? "Hide Args" : "Args") {
+                    showPermArgs.toggle()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.textSecondary)
+
+                Button("Deny") {
+                    showPermArgs = false
+                    Task { try? await backendStore.denyTool() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Allow Session") {
+                    showPermArgs = false
+                    Task { try? await backendStore.approveToolForSession() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Allow") {
+                    showPermArgs = false
+                    Task { try? await backendStore.approveTool() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(theme.primary)
+                .foregroundStyle(Color.black)
+                .controlSize(.small)
+            }
+
+            if showPermArgs {
+                ScrollView {
+                    Text(perm.arguments)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(theme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 110)
+                .padding(8)
+                .background(theme.codeBackground, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 820)
+        .background(theme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.warning.opacity(0.45), lineWidth: 1))
+    }
+
+    private var taskQueueStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: queueRunning ? "bolt.circle.fill" : "list.bullet.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.primary)
+                Text("Task Queue · \(taskQueue.count) pending")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Spacer()
+                if queueRunning {
+                    Button("Pause") { queueRunning = false }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Button {
+                        queueRunning = true
+                        if !isConnected, let selected = profileStore.selectedProfile {
+                            Task { await backendStore.connect(profile: selected) }
+                        } else if !backendStore.isStreaming {
+                            Task { await runNextQueuedTask() }
+                        }
+                    } label: {
+                        Label("Run Queue", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(theme.primary)
+                    .foregroundStyle(Color.black)
+                    .controlSize(.small)
+                }
+                Button("Clear") {
+                    queueRunning = false
+                    taskQueue.removeAll()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.textMuted)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(taskQueue.enumerated()), id: \.element.id) { idx, item in
+                        HStack(spacing: 5) {
+                            Text("\(idx + 1). \(item.title)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(1)
+                            Button {
+                                taskQueue.removeAll { $0.id == item.id }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(theme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(theme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 820)
+        .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
+    }
+
+    private func enqueueTask(title: String, prompt: String, taskID: String? = nil) {
+        taskQueue.append(QueuedOracleTask(taskID: taskID, title: title, prompt: prompt))
+    }
+
+    private func consumePendingTaskBindings() {
+        if let runItem = pendingTaskRun {
+            pendingTaskRun = nil
+            runTrackedTaskNow(runItem)
+        }
+        if let qItem = pendingTaskQueue {
+            pendingTaskQueue = nil
+            enqueueTask(title: qItem.title, prompt: qItem.buildDispatchPrompt(), taskID: qItem.id)
+        }
+    }
+
+    private func runTrackedTaskNow(_ item: ZRTaskLaneItem) {
+        let dispatchPrompt = item.buildDispatchPrompt()
+        if isConnected && !backendStore.isStreaming {
+            activeTrackedTaskID = item.id
+            taskLaneStore.markRunning(id: item.id, sessionId: newestLocalSessionID())
+            Task {
+                do {
+                    try await backendStore.sendMessage(
+                        dispatchPrompt,
+                        model: modelOverride.isEmpty ? nil : modelOverride
+                    )
+                } catch {
+                    backendStore.addSystemMessage("Task error (\(item.title)): \(error.localizedDescription)")
+                }
+            }
+        } else {
+            taskQueue.insert(QueuedOracleTask(taskID: item.id, title: item.title, prompt: dispatchPrompt), at: 0)
+            queueRunning = true
+            if !isConnected, let selected = profileStore.selectedProfile {
+                Task { await backendStore.connect(profile: selected) }
+            }
+        }
+    }
+
+    private func captureHandoffForActiveTask() {
+        guard let tid = activeTrackedTaskID else { return }
+        activeTrackedTaskID = nil
+        guard let lastAsst = backendStore.messages.last(where: { $0.role == "assistant" && !$0.content.isEmpty }) else {
+            return
+        }
+        let text = lastAsst.content
+        let summary: String
+        if let range = text.range(of: "Handoff Summary", options: .caseInsensitive) {
+            summary = String(text[range.lowerBound...])
+        } else {
+            summary = String(text.suffix(2000))
+        }
+        taskLaneStore.recordHandoff(
+            id: tid,
+            summary: summary,
+            status: .needsReview,
+            sessionId: newestLocalSessionID()
+        )
+    }
+
+    private func newestLocalSessionID() -> String? {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/share/z3cli/sessions", isDirectory: true)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        return urls
+            .filter { $0.pathExtension == "jsonl" }
+            .max { a, b in
+                let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return da < db
+            }?
+            .deletingPathExtension()
+            .lastPathComponent
+    }
+
+    private func runPresetNow(_ preset: ZeldaWorkflows.Preset) {
+        if let matched = taskLaneStore.items.first(where: { $0.id == preset.id || $0.title == preset.title }) {
+            runTrackedTaskNow(matched)
+            return
+        }
+        if isConnected && !backendStore.isStreaming {
+            Task {
+                do {
+                    try await backendStore.sendMessage(
+                        preset.prompt,
+                        model: modelOverride.isEmpty ? nil : modelOverride
+                    )
+                } catch {
+                    backendStore.addSystemMessage("Chat error: \(error.localizedDescription)")
+                }
+            }
+        } else {
+            taskQueue.insert(QueuedOracleTask(taskID: nil, title: preset.title, prompt: preset.prompt), at: 0)
+            queueRunning = true
+            if !isConnected, let selected = profileStore.selectedProfile {
+                Task { await backendStore.connect(profile: selected) }
+            }
+        }
+    }
+
+    private func runNextQueuedTask() async {
+        guard queueRunning, !backendStore.isStreaming, !taskQueue.isEmpty, isConnected else { return }
+        if !backendStore.messages.isEmpty {
+            _ = try? await backendStore.sendCommand(cmd: "/compact", args: [])
+        }
+        let next = taskQueue.removeFirst()
+        activeTrackedTaskID = next.taskID
+        if let tid = next.taskID {
+            taskLaneStore.markRunning(id: tid, sessionId: newestLocalSessionID())
+        }
+        do {
+            try await backendStore.sendMessage(
+                next.prompt,
+                model: modelOverride.isEmpty ? nil : modelOverride
+            )
+        } catch {
+            queueRunning = false
+            activeTrackedTaskID = nil
+            backendStore.addSystemMessage("Queued task failed (\(next.title)): \(error.localizedDescription)")
+        }
     }
 
     private func errorBanner(_ err: String) -> some View {
@@ -937,6 +1314,37 @@ struct ChatWorkspaceView: View {
         }
     }
 
+    private func copyLatestSessionID() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/share/z3cli/sessions", isDirectory: true)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let newest = urls
+            .filter { $0.pathExtension == "jsonl" }
+            .max { a, b in
+                let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return da < db
+            }
+        guard let id = newest?.deletingPathExtension().lastPathComponent else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(id, forType: .string)
+        backendStore.addSystemMessage("Copied Chat ID: \(id)")
+    }
+
+    private func copyFullThreadMarkdown() {
+        let md = backendStore.messages.map { m -> String in
+            let header = m.role == "user" ? "## User" : "## \(m.model ?? m.role.capitalized)"
+            return "\(header)\n\n\(m.content)"
+        }.joined(separator: "\n\n---\n\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        backendStore.addSystemMessage("Copied \(backendStore.messages.count) messages as Markdown.")
+    }
+
     private func splitSlashCommand(_ line: String) -> (cmd: String, args: [String])? {
         let tokens = line.split(whereSeparator: \.isWhitespace).map(String.init)
         guard let first = tokens.first, first.hasPrefix("/") else { return nil }
@@ -953,6 +1361,7 @@ private struct TimelineMessageRow: View {
     @Environment(\.studioTheme) private var theme
     @State private var isHovering = false
     @State private var copied = false
+    @State private var toolExpanded = false
 
     var body: some View {
         Group {
@@ -989,15 +1398,14 @@ private struct TimelineMessageRow: View {
                             .stroke(theme.primary.opacity(0.28), lineWidth: 1)
                     )
 
-                if isHovering {
-                    HStack(spacing: 8) {
-                        Button("Re-edit") { onResend(message.content) }
-                        Button(copied ? "Copied" : "Copy") { copyContent() }
-                    }
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.textMuted)
-                    .buttonStyle(.plain)
+                HStack(spacing: 8) {
+                    Button("Re-edit") { onResend(message.content) }
+                    Button(copied ? "Copied" : "Copy") { copyContent() }
                 }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(copied ? theme.success : theme.textMuted)
+                .opacity(isHovering || copied ? 1.0 : 0.45)
+                .buttonStyle(.plain)
             }
             .frame(maxWidth: 620, alignment: .trailing)
         }
@@ -1022,22 +1430,21 @@ private struct TimelineMessageRow: View {
                         .foregroundStyle(theme.textMuted)
                 }
                 Spacer()
-                if isHovering {
-                    Button {
-                        copyContent()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            Text(copied ? "Copied" : "Copy")
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(copied ? theme.success : theme.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(theme.surface, in: Capsule())
+                Button {
+                    copyContent()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        Text(copied ? "Copied" : "Copy")
                     }
-                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(copied ? theme.success : theme.textSecondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(theme.surface, in: Capsule())
                 }
+                .opacity(isHovering || copied ? 1.0 : 0.55)
+                .buttonStyle(.plain)
             }
 
             if let thinking = message.thinking, !thinking.isEmpty {
@@ -1054,39 +1461,78 @@ private struct TimelineMessageRow: View {
     }
 
     private var toolCard: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wrench.and.screwdriver.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.navi)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(message.toolName ?? "Tool")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(theme.textPrimary)
-                    if let srv = message.toolServer, !srv.isEmpty {
-                        StudioBadge(text: srv, color: theme.navi)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        toolExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: toolExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(theme.textMuted)
+                        Image(systemName: "wrench.and.screwdriver.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.navi)
+                        Text(message.toolName ?? "Tool")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(theme.textPrimary)
+                        if let srv = message.toolServer, !srv.isEmpty {
+                            StudioBadge(text: srv, color: theme.navi)
+                        }
+                        if !toolExpanded {
+                            let preview = (message.toolArguments?.isEmpty == false ? message.toolArguments : message.content) ?? ""
+                            Text(preview.replacingOccurrences(of: "\n", with: " "))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer()
                     }
                 }
+                .buttonStyle(.plain)
+
+                Button {
+                    copyContent()
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10))
+                        .foregroundStyle(copied ? theme.success : theme.textMuted)
+                }
+                .buttonStyle(.plain)
+                .help("Copy tool output")
+            }
+
+            if toolExpanded {
                 if let args = message.toolArguments, !args.isEmpty {
                     Text(args)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(theme.textSecondary)
-                        .lineLimit(2)
                         .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(theme.codeBackground, in: RoundedRectangle(cornerRadius: 7))
                 }
                 if !message.content.isEmpty {
-                    Text(message.content)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(theme.textMuted)
-                        .lineLimit(4)
-                        .textSelection(.enabled)
+                    ScrollView {
+                        Text(message.content)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(theme.textMuted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 200)
+                    .padding(8)
+                    .background(theme.codeBackground, in: RoundedRectangle(cornerRadius: 7))
                 }
             }
-            Spacer()
         }
-        .padding(10)
-        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
     }
 
     private var systemNotice: some View {
@@ -1119,6 +1565,7 @@ private struct TimelineMessageRow: View {
 private struct ReasoningDisclosureBlock: View {
     let text: String
     @State private var expanded: Bool
+    @State private var copied = false
 
     @Environment(\.studioTheme) private var theme
 
@@ -1127,29 +1574,56 @@ private struct ReasoningDisclosureBlock: View {
         _expanded = State(initialValue: defaultExpanded)
     }
 
+    private var previewLine: String {
+        text.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    expanded.toggle()
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                        Image(systemName: "brain.head.profile")
+                            .font(.system(size: 11))
+                        Text("Thinking · \(max(1, text.split(whereSeparator: \.isWhitespace).count)) words")
+                            .font(.system(size: 11, weight: .medium))
+                        if !expanded && !previewLine.isEmpty {
+                            Text("— \(previewLine)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer()
+                    }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                    Image(systemName: "brain.head.profile")
-                        .font(.system(size: 11))
-                    Text("Thinking (\(text.count) chars)")
-                        .font(.system(size: 11.5, weight: .medium))
-                    Spacer()
+                .buttonStyle(.plain)
+
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10))
+                        .foregroundStyle(copied ? theme.success : theme.textMuted)
                 }
-                .foregroundStyle(theme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
+                .buttonStyle(.plain)
+                .help("Copy thinking trace")
             }
-            .buttonStyle(.plain)
+            .foregroundStyle(theme.textSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
 
             if expanded {
                 HStack(alignment: .top, spacing: 10) {

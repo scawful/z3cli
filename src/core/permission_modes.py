@@ -19,23 +19,31 @@ from dataclasses import dataclass
 
 
 PERMISSION_MODE_MANUAL = "manual"
+PERMISSION_MODE_AUTO_READ = "auto-read"
 PERMISSION_MODE_ACCEPT_EDITS = "accept-edits"
 PERMISSION_MODE_PLAN = "plan"
+PERMISSION_MODE_BYPASS = "bypass"
 PERMISSION_MODES: tuple[str, ...] = (
     PERMISSION_MODE_MANUAL,
+    PERMISSION_MODE_AUTO_READ,
     PERMISSION_MODE_ACCEPT_EDITS,
     PERMISSION_MODE_PLAN,
+    PERMISSION_MODE_BYPASS,
 )
 DEFAULT_PERMISSION_MODE = PERMISSION_MODE_MANUAL
 
 _ALIASES = {
     "ask": PERMISSION_MODE_MANUAL,
     "default": PERMISSION_MODE_MANUAL,
+    "auto_read": PERMISSION_MODE_AUTO_READ,
+    "autoread": PERMISSION_MODE_AUTO_READ,
     "acceptedits": PERMISSION_MODE_ACCEPT_EDITS,
     "accept_edits": PERMISSION_MODE_ACCEPT_EDITS,
     "accept": PERMISSION_MODE_ACCEPT_EDITS,
     "readonly": PERMISSION_MODE_PLAN,
     "read-only": PERMISSION_MODE_PLAN,
+    "allow-all": PERMISSION_MODE_BYPASS,
+    "allow_all": PERMISSION_MODE_BYPASS,
 }
 
 PLAN_MODE_DENY_REASON = (
@@ -85,6 +93,12 @@ def decide_permission(
         if is_write:
             return PermissionDecision(action="deny", reason=PLAN_MODE_DENY_REASON)
         return PermissionDecision(action="allow", reason="Plan mode: read-only tool")
+    if mode == PERMISSION_MODE_AUTO_READ:
+        if not is_write:
+            return PermissionDecision(action="allow", reason="Auto-read mode: read-only tool")
+        return PROMPT
+    if mode == PERMISSION_MODE_BYPASS:
+        return PermissionDecision(action="allow", reason="Bypass mode: auto-approved")
     if mode == PERMISSION_MODE_ACCEPT_EDITS and is_write and is_file_edit:
         return PermissionDecision(action="allow", reason="Accept-edits mode: workspace file edit")
     return PROMPT
