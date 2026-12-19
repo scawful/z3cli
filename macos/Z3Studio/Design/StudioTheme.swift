@@ -148,15 +148,19 @@ struct StudioPalette: Sendable {
         if lower.contains("orchestrator") || lower.contains("qwen4") {
             return primary
         }
-        if lower.contains("mythic") || lower.contains("somaria") {
-            return veran
+        if lower.contains("hylia") || lower.contains("mythic") || lower.contains("somaria") {
+            return Color(hex: 0xEC4899) // hylia pink
+        }
+        if lower.contains("zelda") || lower.contains("oracle-pro") {
+            return primary
         }
         if lower.contains("vision") || lower.contains("gemma") {
             return majora
         }
         if lower.contains("din") { return din }
         if lower.contains("nayru") { return nayru }
-        if lower.contains("farore") || lower.contains("navi") { return navi }
+        if lower.contains("farore") || lower.contains("maple") { return farore }
+        if lower.contains("navi") { return navi }
         if lower.contains("research") { return farore }
         return accent
     }

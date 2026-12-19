@@ -36,8 +36,8 @@ DOMAIN_KEYWORDS = (
 )
 
 # Preferred local specialists, best first. Only names present in the registry and local are used.
-ASM_SPECIALIST_PREFERENCE = ("oracle-mythic", "oracle-pro", "oracle", "oracle-qwen35-9b", "oracle-fast")
-DOMAIN_SPECIALIST_PREFERENCE = ("oracle", "oracle-mythic", "oracle-pro", "oracle-fast", "oracle-qwen35-9b")
+ASM_SPECIALIST_PREFERENCE = ("hylia", "zelda", "nayru", "farore", "oracle-mythic", "oracle-pro", "oracle", "oracle-qwen35-9b", "oracle-fast")
+DOMAIN_SPECIALIST_PREFERENCE = ("nayru", "hylia", "zelda", "farore", "oracle", "oracle-mythic", "oracle-pro", "oracle-fast", "oracle-qwen35-9b")
 
 
 @dataclass(frozen=True)

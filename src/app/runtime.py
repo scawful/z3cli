@@ -47,10 +47,10 @@ DEFAULT_ORCHESTRATOR_CANDIDATES = ("claude-sonnet", "claude-opus", "gpt-4o", "or
 VALID_BACKENDS = {"studio", "llamacpp"}
 DEFAULT_WORKSPACE = Path(os.environ.get("Z3CLI_WORKSPACE") or (Path.home() / "src/hobby/oracle-of-secrets")).expanduser()
 DEFAULT_ROM = Path(os.environ.get("Z3CLI_ROM") or (DEFAULT_WORKSPACE / "Roms/oos168.sfc")).expanduser()
-DEFAULT_BROADCAST_MODELS = ["navi", "din", "nayru"]
-DEFAULT_LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "oracle-fast")
-DEFAULT_SAFE_STARTUP_MODELS = ("oracle-fast", "oracle-9b-router", "oracle-qwen35-9b", "nayru", "din", "navi")
-DEFAULT_SAFE_ORACLE_MODELS = ("oracle", "oracle-9b-router", "oracle-qwen35-9b", "oracle-fast", "nayru", "din", "navi")
+DEFAULT_BROADCAST_MODELS = ["farore", "nayru", "zelda"]
+DEFAULT_LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "hylia")
+DEFAULT_SAFE_STARTUP_MODELS = ("farore", "nayru", "zelda", "hylia", "oracle-9b-router", "din", "navi")
+DEFAULT_SAFE_ORACLE_MODELS = ("nayru", "zelda", "farore", "hylia", "oracle-9b-router", "din", "navi")
 EFFORT_RANK = {
     "high": 0,
     "medium": 1,
@@ -101,7 +101,7 @@ HIGH_EFFORT_KEYWORDS = (
 ORACLE_CODER_ALIAS = "oracle-coder"
 ORACLE_CODER_PRO_ALIAS = "oracle-coder-pro"
 ORACLE_REASONER_27B_ALIAS = "oracle-reasoner-27b"
-ORACLE_FAMILY_MODELS = {"oracle", "oracle-9b-router", "oracle-qwen35-9b", "oracle-fast", "oracle-pro"}
+ORACLE_FAMILY_MODELS = {"nayru", "zelda", "farore", "hylia", "oracle", "oracle-9b-router", "oracle-qwen35-9b", "oracle-fast", "oracle-pro"}
 ORACLE_CODER_CANDIDATES = (ORACLE_CODER_PRO_ALIAS, ORACLE_CODER_ALIAS)
 ORACLE_FAST_CODER_CANDIDATES = (ORACLE_CODER_ALIAS, ORACLE_CODER_PRO_ALIAS)
 ORACLE_CODER_AUTHOR_KEYWORDS = (
@@ -141,10 +141,11 @@ ORACLE_REASONER_KEYWORDS = (
     "training",
 )
 _ORACLE_FAST_LEGACY_ALIASES = {
-    "oracle-main-fast": "oracle-fast",
-    "oracle-fast": "oracle-fast",
+    "oracle-main-fast": "farore",
+    "oracle-fast": "farore",
+    "farore": "farore",
 }
-SPECIALIST_NAMES = ("din", "navi", "nayru")
+SPECIALIST_NAMES = ("din", "navi", "nayru-legacy")
 # MCP server name hints — if the user mentions a server, prefer the model
 # whose domain best matches it.
 _SERVER_HINTS: dict[str, str] = {
@@ -1588,7 +1589,7 @@ def _preferred_oracle_coder_name(
     model: ModelConfig,
     models: dict[str, ModelConfig],
 ) -> str:
-    if _normalize_profile_name(model.name) == "oracle-fast":
+    if _normalize_profile_name(model.name) in {"oracle-fast", "farore"}:
         candidates = ORACLE_FAST_CODER_CANDIDATES
     else:
         candidates = ORACLE_CODER_CANDIDATES
@@ -1628,7 +1629,7 @@ def build_oracle_coder_prompt(
             f"When you delegate to `{coder_name}`, give it a self-contained brief with the concrete files, constraints, ABI or width expectations, and the exact patch or replacement you want back.",
             f"After `{coder_name}` returns, verify or sanity-check the candidate patch before giving the final answer.",
         ])
-        if _normalize_profile_name(model.name) == "oracle-fast":
+        if _normalize_profile_name(model.name) in {"oracle-fast", "farore"}:
             lines.append(
                 f"Quality-first policy: for real code changes, prefer `{coder_name}` even when you could draft the patch yourself.",
             )

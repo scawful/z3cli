@@ -115,19 +115,19 @@ async def _eval_registry_oracle_family() -> dict[str, Any]:
     try:
         models, _ = load_registry(REPO_ROOT / "config" / "chat_registry.toml")
         expected_front = (
+            "hylia",
+            "zelda",
+            "nayru",
+            "farore",
             "oracle-orchestrator",
-            "oracle-mythic",
-            "oracle",
-            "oracle-pro",
-            "oracle-qwen35-9b",
             "oracle-vision",
         )
         _assert(Z3UI_MODEL_ORDER[:len(expected_front)] == expected_front, f"unexpected Z3UI_MODEL_ORDER head: {Z3UI_MODEL_ORDER[:6]}")
         for slot in expected_front:
             _assert(slot in models, f"missing Oracle Family model: {slot}")
-        for retired in ("din", "nayru", "navi", "oracle-fast", "oracle-9b-router"):
+        for retired in ("din", "nayru-legacy", "navi", "oracle-legacy-14b", "hylia-legacy-v2p3", "oracle-9b-router"):
             _assert(models[retired].visibility == "hidden", f"expected {retired} hidden")
-        return {"models_checked": len(expected_front), "retired_hidden": 5}
+        return {"models_checked": len(expected_front), "retired_hidden": 6}
     finally:
         config_mod._PROFILE_DEFAULTS = {"domain": saved_defaults[0], "mode": saved_defaults[1]}
         config_mod._DOMAIN_PROFILES = saved_domain
@@ -143,8 +143,12 @@ async def _eval_registry_aliases() -> dict[str, Any]:
     try:
         models, _ = load_registry(REPO_ROOT / "config" / "chat_registry.toml")
         cases = {
-            "somaria-27b": "oracle-mythic",
-            "somaria": "oracle-mythic",
+            "somaria-27b": "hylia",
+            "somaria": "hylia",
+            "oracle-mythic": "hylia",
+            "oracle-pro": "zelda",
+            "oracle": "nayru",
+            "oracle-fast": "farore",
             "orchestrator": "oracle-orchestrator",
             "gemma4-vision": "oracle-vision",
         }

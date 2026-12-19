@@ -206,18 +206,25 @@ export function toolSymbol(name: string): string {
 const exactModelColorMap: Record<string, string> = {
   din: colors.din,
   nayru: colors.nayru,
+  "nayru-legacy": colors.nayru,
   "nayru-q8": colors.nayru,
   navi: colors.navi,
   "navi-q4km": colors.navi,
   "navi-q8": colors.navi,
-  farore: colors.navi,        // back-compat alias of navi
-  "farore-q4km": colors.navi, // back-compat alias of navi-q4km
-  "farore-q8": colors.navi,   // back-compat alias of navi
+  farore: colors.farore,
+  "farore-q4km": colors.farore,
+  "farore-q8": colors.farore,
+  maple: colors.farore,
+  zelda: colors.triforce,
+  "oracle-pro": colors.triforce,
   veran: colors.veran,
   majora: colors.majora,
   hylia: colors.hylia,
+  "somaria-27b-v2p7": colors.hylia,
+  somaria: colors.hylia,
+  "oracle-mythic": colors.hylia,
   oracle: colors.nayru,
-  "oracle-fast": colors.oracleTools,
+  "oracle-fast": colors.farore,
   "oracle-qwen35-9b": colors.nayru,
 };
 

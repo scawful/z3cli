@@ -249,7 +249,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(
                 names,
-                ["oracle", "oracle-fast", "din", "nayru", "navi"],
+                ["hylia", "nayru", "farore", "din", "navi"],
             )
             self.assertNotIn("avatar-debugger", names)
             self.assertNotIn("claude-sonnet", names)
@@ -260,13 +260,13 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
     def test_build_ready_params_hides_rollout_gated_z3ui_models(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
-            "oracle-fast": ModelConfig(
-                name="oracle-fast",
-                model_id="oracle-fast",
+            "hylia": ModelConfig(name="hylia", model_id="hylia", role="workstation", tools_enabled=True),
+            "farore": ModelConfig(
+                name="farore",
+                model_id="farore",
                 role="fast",
                 tools_enabled=True,
-                rollout_block_reason="oracle-fast is still gated",
+                rollout_block_reason="farore is still gated",
             ),
             "nayru": ModelConfig(
                 name="nayru",
@@ -288,14 +288,14 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         ):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["hylia"])
 
     def test_build_ready_params_hides_spawn_only_internal_worker(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
-            "oracle-fast": ModelConfig(name="oracle-fast", model_id="oracle-fast", role="fast", tools_enabled=True),
-            "oracle-pro": ModelConfig(name="oracle-pro", model_id="oracle-pro", role="pro", tools_enabled=True),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner", tools_enabled=True),
+            "farore": ModelConfig(name="farore", model_id="farore", role="fast", tools_enabled=True),
+            "zelda": ModelConfig(name="zelda", model_id="zelda", role="pro", tools_enabled=True),
             "oracle-coder": ModelConfig(
                 name="oracle-coder",
                 model_id="qwen25-oracle-coder-7b-v1",
@@ -303,7 +303,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
                 tags=["oracle", "z3ui"],
                 visibility="hidden",
                 spawn_only=True,
-                spawnable_by=["oracle", "oracle-fast"],
+                spawnable_by=["nayru", "farore"],
                 tools_enabled=True,
             ),
         }
@@ -314,14 +314,14 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         ):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-pro", "oracle-fast"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["zelda", "nayru", "farore"])
 
     def test_build_ready_params_hides_unavailable_local_models(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
-            "oracle-fast": ModelConfig(name="oracle-fast", model_id="oracle-fast", role="fast", tools_enabled=True),
-            "oracle-pro": ModelConfig(name="oracle-pro", model_id="oracle-pro", role="pro", tools_enabled=True),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner", tools_enabled=True),
+            "farore": ModelConfig(name="farore", model_id="farore", role="fast", tools_enabled=True),
+            "zelda": ModelConfig(name="zelda", model_id="zelda", role="pro", tools_enabled=True),
             "oracle-coder-preview": ModelConfig(
                 name="oracle-coder-preview",
                 model_id="qwen25-oracle-coder-14b-v1",
@@ -333,21 +333,21 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         }
 
         with patch("app.shared_runtime.available_models", return_value=[
-            {"id": "oracle", "path": "oracle"},
-            {"id": "oracle-fast", "path": "oracle-fast"},
-            {"id": "oracle-pro", "path": "oracle-pro"},
+            {"id": "nayru", "path": "nayru"},
+            {"id": "farore", "path": "farore"},
+            {"id": "zelda", "path": "zelda"},
         ]), patch("app.shared_runtime.loaded_models", return_value=[]):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-pro", "oracle-fast"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["zelda", "nayru", "farore"])
 
     def test_build_ready_params_keeps_active_specialist_visible_in_primary_picker(self) -> None:
         state = ServeState()
-        state.active_model = "nayru"
+        state.active_model = "din"
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
-            "oracle-fast": ModelConfig(name="oracle-fast", model_id="oracle-fast", role="fast", tools_enabled=True),
-            "nayru": ModelConfig(name="nayru", model_id="nayru", role="analysis", tool_profile="nayru"),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner", tools_enabled=True),
+            "farore": ModelConfig(name="farore", model_id="farore", role="fast", tools_enabled=True),
+            "din": ModelConfig(name="din", model_id="din", role="author", tool_profile="din"),
         }
 
         with patch("app.shared_runtime.available_models", return_value=[]), patch(
@@ -356,12 +356,12 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         ):
             params = build_ready_params(state)
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-fast", "nayru"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["nayru", "farore", "din"])
 
     def test_build_ready_params_surfaces_hidden_14b_slot_from_quantized_available_key(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner", tools_enabled=True),
             "qwen3-oracle-14b": ModelConfig(
                 name="qwen3-oracle-14b",
                 model_id="qwen3-oracle-14b-v7",
@@ -374,7 +374,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
         }
 
         with patch("app.shared_runtime.available_models", return_value=[
-            {"id": "oracle", "path": "oracle"},
+            {"id": "nayru", "path": "nayru"},
             {
                 "id": "gguf/zelda/qwen3-oracle-14b-v7-q4km.gguf",
                 "path": "gguf/zelda/qwen3-oracle-14b-v7-q4km.gguf",
@@ -389,17 +389,17 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [str(item["name"]) for item in params["model_catalog"]],
-            ["oracle"],
+            ["nayru"],
         )
-        self.assertEqual(advanced_names, ["oracle", "qwen3-oracle-14b"])
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle"])
+        self.assertEqual(advanced_names, ["nayru", "qwen3-oracle-14b"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["nayru"])
 
     def test_build_ready_params_hides_internal_spawn_only_entries_from_catalog(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
-            "oracle-pro": ModelConfig(
-                name="oracle-pro",
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner", tools_enabled=True),
+            "zelda": ModelConfig(
+                name="zelda",
                 model_id="gguf/zelda/qwen3-oracle-14b-v7-q4km.gguf",
                 role="14b oracle pro",
                 tags=["oracle"],
@@ -413,32 +413,32 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
                 tags=["oracle"],
                 visibility="hidden",
                 spawn_only=True,
-                spawnable_by=["oracle"],
+                spawnable_by=["nayru"],
                 hide_if_unavailable=True,
                 tools_enabled=True,
             ),
         }
 
         with patch("app.shared_runtime.available_models", return_value=[
-            {"id": "oracle", "path": "oracle"},
+            {"id": "nayru", "path": "nayru"},
             {"id": "gguf/zelda/qwen3-oracle-14b-v7-q4km.gguf", "path": "gguf/zelda/qwen3-oracle-14b-v7-q4km.gguf"},
             {"id": "qwen25-oracle-coder-7b-v1", "path": "qwen25-oracle-coder-7b-v1"},
         ]), patch("app.shared_runtime.loaded_models", return_value=[]):
             params = build_ready_params(state)
         catalog = params.get("model_catalog", [])
 
-        self.assertEqual([str(item["name"]) for item in params["models"]], ["oracle", "oracle-pro"])
+        self.assertEqual([str(item["name"]) for item in params["models"]], ["zelda", "nayru"])
         self.assertEqual(
             [str(item["name"]) for item in catalog],
-            ["oracle", "oracle-pro"],
+            ["zelda", "nayru"],
         )
-        oracle_pro_entry = next(item for item in catalog if str(item["name"]) == "oracle-pro")
-        self.assertEqual(oracle_pro_entry.get("selectable"), True)
+        zelda_entry = next(item for item in catalog if str(item["name"]) == "zelda")
+        self.assertEqual(zelda_entry.get("selectable"), True)
 
     def test_build_ready_params_includes_tagged_local_z3ui_models(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner", tools_enabled=True),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner", tools_enabled=True),
             "qwen3-local-8b": ModelConfig(
                 name="qwen3-local-8b",
                 model_id="qwen/qwen3-8b",
@@ -456,7 +456,7 @@ class ServeFlowTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [str(item["name"]) for item in params["models"]],
-            ["oracle", "qwen3-local-8b"],
+            ["nayru", "qwen3-local-8b"],
         )
 
     def test_build_ready_params_includes_loaded_model_memory_details(self) -> None:
@@ -638,8 +638,8 @@ role = "planner"
             registry_path.write_text(
                 """
 [[models]]
-name = "oracle"
-model_id = "oracle"
+name = "nayru"
+model_id = "nayru"
 provider = "studio"
 role = "planner"
 
@@ -666,7 +666,7 @@ role = "avatar alias"
                     "--model", "avatar",
                 ])
 
-            self.assertEqual(state.active_model, "oracle")
+            self.assertEqual(state.active_model, "nayru")
             self.assertTrue(any("does not expose model 'avatar'" in warning for warning in state.startup_warnings))
             state.session.close()
 
@@ -677,10 +677,10 @@ role = "avatar alias"
             registry_path.write_text(
                 """
 [[models]]
-name = "oracle"
-model_id = "oracle"
+name = "zelda"
+model_id = "zelda"
 provider = "studio"
-role = "planner"
+role = "deep counsel"
 
 [[models]]
 name = "nayru"
@@ -706,7 +706,7 @@ rollout_block_reason = "nayru is still gated"
                     "--model", "nayru",
                 ])
 
-            self.assertEqual(state.active_model, "oracle")
+            self.assertEqual(state.active_model, "zelda")
             self.assertTrue(any("rollout-gated in z3ui" in warning for warning in state.startup_warnings))
             state.session.close()
 
@@ -755,9 +755,9 @@ role = "planner"
 
     async def test_handle_command_model_rejects_hidden_avatar_entries(self) -> None:
         state = ServeState()
-        state.active_model = "oracle"
+        state.active_model = "nayru"
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner"),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner"),
             "avatar": ModelConfig(name="avatar", model_id="avatar", role="avatar alias"),
         }
 
@@ -767,15 +767,15 @@ role = "planner"
 
         self.assertEqual(
             responses[-1],
-            (102, None, "Model 'avatar' is not available in z3ui. Choose one of: oracle"),
+            (102, None, "Model 'avatar' is not available in z3ui. Choose one of: nayru"),
         )
-        self.assertEqual(state.active_model, "oracle")
+        self.assertEqual(state.active_model, "nayru")
 
     async def test_handle_command_model_rejects_unavailable_local_entries(self) -> None:
         state = ServeState()
-        state.active_model = "oracle"
+        state.active_model = "nayru"
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner"),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner"),
             "oracle-coder-preview": ModelConfig(
                 name="oracle-coder-preview",
                 model_id="qwen25-oracle-coder-14b-v1",
@@ -787,7 +787,7 @@ role = "planner"
 
         responses: list[tuple[int, object, str | None]] = []
         with patch("app.shared_runtime.available_models", return_value=[
-            {"id": "oracle", "path": "oracle"},
+            {"id": "nayru", "path": "nayru"},
         ]), patch("app.shared_runtime.loaded_models", return_value=[]), patch(
             "app.serve._respond",
             side_effect=lambda req_id, result=None, error=None: responses.append((req_id, result, error)),
@@ -796,22 +796,22 @@ role = "planner"
 
         self.assertEqual(
             responses[-1],
-            (103, None, "Model 'oracle-coder-preview' is not available in z3ui. Choose one of: oracle"),
+            (103, None, "Model 'oracle-coder-preview' is not available in z3ui. Choose one of: nayru"),
         )
-        self.assertEqual(state.active_model, "oracle")
+        self.assertEqual(state.active_model, "nayru")
 
     async def test_handle_command_model_accepts_oracle_pro_when_available(self) -> None:
         state = ServeState()
-        state.active_model = "oracle"
+        state.active_model = "nayru"
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner"),
-            "oracle-fast": ModelConfig(
-                name="oracle-fast",
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner"),
+            "farore": ModelConfig(
+                name="farore",
                 model_id="gguf/zelda/qwen3-oracle-8b-v1-corrective2-q4km.gguf",
                 role="fast oracle",
             ),
-            "oracle-pro": ModelConfig(
-                name="oracle-pro",
+            "zelda": ModelConfig(
+                name="zelda",
                 model_id="gguf/zelda/qwen3-oracle-14b-v7-q4km.gguf",
                 role="14b oracle pro",
             ),
@@ -833,10 +833,10 @@ role = "planner"
             "app.serve._respond",
             side_effect=lambda req_id, result=None, error=None: responses.append((req_id, result, error)),
         ):
-            await handle_command(state, 104, {"cmd": "/model", "args": ["oracle-pro"]})
+            await handle_command(state, 104, {"cmd": "/model", "args": ["zelda"]})
 
-        self.assertEqual(responses[-1], (104, {"active_model": "oracle-pro"}, None))
-        self.assertEqual(state.active_model, "oracle-pro")
+        self.assertEqual(responses[-1], (104, {"active_model": "zelda"}, None))
+        self.assertEqual(state.active_model, "zelda")
 
     async def test_handle_command_model_accepts_visible_advanced_model_by_name(self) -> None:
         state = ServeState()
@@ -945,7 +945,7 @@ role = "planner"
     async def test_resume_coerces_hidden_active_model_back_to_oracle(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle": ModelConfig(name="oracle", model_id="oracle", role="planner"),
+            "nayru": ModelConfig(name="nayru", model_id="nayru", role="planner"),
             "avatar": ModelConfig(name="avatar", model_id="avatar", role="avatar alias"),
         }
 
@@ -956,7 +956,7 @@ role = "planner"
             placeholder_dir = root / "active"
             state.session = Session(placeholder_dir)
             state.session.start(
-                active_model="oracle",
+                active_model="nayru",
                 backend=state.backend_name,
                 mode=state.mode,
                 workspace=str(root),
@@ -988,7 +988,7 @@ role = "planner"
 
         result = responses[-1][1]
         self.assertIsInstance(result, dict)
-        self.assertEqual(state.active_model, "oracle")
+        self.assertEqual(state.active_model, "nayru")
         self.assertIn("does not expose model 'avatar'", " ".join(result["warnings"]))
 
     async def test_llamacpp_node_command_switches_named_endpoint(self) -> None:
@@ -1345,9 +1345,9 @@ role = "planner"
     async def test_models_catalog_returns_model_payloads(self) -> None:
         state = ServeState()
         state.models = {
-            "oracle-pro": ModelConfig(name="oracle-pro", model_id="oracle-pro", role="pro"),
+            "zelda": ModelConfig(name="zelda", model_id="zelda", role="pro"),
         }
-        state.active_model = "oracle-pro"
+        state.active_model = "zelda"
         responses: list[tuple[int, object, str | None]] = []
 
         with patch(
@@ -1359,7 +1359,7 @@ role = "planner"
         payload = responses[-1][1]
         self.assertEqual(responses[-1][2], None)
         self.assertTrue(payload["catalog"])
-        self.assertIn("oracle-pro", [entry["name"] for entry in payload["models"]])
+        self.assertIn("zelda", [entry["name"] for entry in payload["models"]])
 
     async def test_use_command_responds_before_ready_refresh_builds(self) -> None:
         state = ServeState()

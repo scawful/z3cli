@@ -54,6 +54,7 @@ class RouteTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "ANTHROPIC_API_KEY", None)
         self.models = {
             "claude-sonnet": cloud("claude-sonnet", "ANTHROPIC_API_KEY"),
+            "hylia": local("hylia", "oracle", "asm", "local"),
             "oracle-mythic": local("oracle-mythic", "oracle", "asm", "local"),
             "oracle": local("oracle", "oracle", "local"),
             "oracle-orchestrator": local("oracle-orchestrator", "oracle", "orchestrator"),
@@ -68,13 +69,15 @@ class RouteTests(unittest.TestCase):
 
     def test_asm_goes_to_preferred_local_specialist(self) -> None:
         decision = route_task("patch the NMI hook", models=self.models, planner="claude-sonnet")
-        self.assertEqual(decision.target, "oracle-mythic")
+        self.assertEqual(decision.target, "hylia")
         self.assertFalse(decision.used_frontier)
         self.assertIn("local specialist", decision.reason)
 
     def test_domain_prefers_oracle_lane_order(self) -> None:
         decision = route_task("change the palette of the sanctuary", models=self.models, planner="claude-sonnet")
-        self.assertEqual(decision.target, "oracle")
+        # Fixture has hylia before legacy oracle in the domain preference list.
+        self.assertEqual(decision.target, "hylia")
+
 
     def test_orchestrators_and_spawn_only_lanes_are_not_specialists(self) -> None:
         names = {model.name for model in local_specialists(self.models)}
@@ -110,6 +113,7 @@ class HybridModeTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "ANTHROPIC_API_KEY", None)
         models = {
             "claude-sonnet": cloud("claude-sonnet", "ANTHROPIC_API_KEY"),
+            "hylia": local("hylia", "oracle", "asm", "local"),
             "oracle-mythic": local("oracle-mythic", "oracle", "asm", "local"),
             "nayru": local("nayru", "oracle"),
         }
@@ -124,7 +128,7 @@ class HybridModeTests(unittest.TestCase):
 
         self.assertEqual(route("plan the boss fight")[0], "claude-sonnet")
         target, reason = route("patch the hook")
-        self.assertEqual(target, "oracle-mythic")
+        self.assertEqual(target, "hylia")
         self.assertIn("hybrid-asm", reason)
 
     def test_resolve_targets_keeps_active_model_when_nothing_routes(self) -> None:

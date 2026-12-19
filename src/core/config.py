@@ -83,7 +83,7 @@ LEGACY_ZELDA_MODEL_NAMES = {
     "switchhook-plan",
     "switchhook-act",
 }
-_CANONICAL_ORACLE_MODELS = {"oracle", "oracle-fast", "oracle-pro"}
+_CANONICAL_ORACLE_MODELS = {"nayru", "farore", "zelda", "hylia", "oracle", "oracle-fast", "oracle-pro"}
 UI_HIDDEN_ZELDA_MODEL_TAGS = {
     "avatar",
     "persona",
@@ -92,16 +92,15 @@ Z3UI_MODEL_TAGS = {
     "z3ui",
 }
 Z3UI_MODEL_ORDER = (
+    "hylia",
+    "zelda",
+    "nayru",
+    "farore",
     "oracle-orchestrator",
-    "oracle-mythic",
-    "oracle",
-    "oracle-pro",
-    "oracle-qwen35-9b",
     "oracle-vision",
-    "oracle-fast",
     "oracle-9b-router",
     "din",
-    "nayru",
+    "nayru-legacy",
     "navi",
 )
 _Z3UI_MODEL_ORDER_INDEX = {

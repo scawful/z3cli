@@ -39,7 +39,7 @@ class RoutingNotificationTests(unittest.TestCase):
     def test_hybrid_turn_announces_target_and_reason(self) -> None:
         state = _State(mode=HYBRID_MODE)
         sent = notify_routing_decision(
-            state, "req-1", [_Target("oracle-mythic")], [_Decision("hybrid-asm: local specialist")],
+            state, "req-1", [_Target("hylia")], [_Decision("hybrid-asm: local specialist")],
         )
         self.assertTrue(sent)
         method, params = state.sink.events[0]
@@ -47,7 +47,7 @@ class RoutingNotificationTests(unittest.TestCase):
         self.assertEqual(params, {
             "request_id": "req-1",
             "mode": HYBRID_MODE,
-            "target": "oracle-mythic",
+            "target": "hylia",
             "reason": "hybrid-asm: local specialist",
         })
 

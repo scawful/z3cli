@@ -65,7 +65,7 @@ def _skip_model_memory_estimates() -> bool:
     return os.environ.get("Z3CLI_SKIP_MODEL_MEMORY_ESTIMATES", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-_PRIMARY_MODEL_NAMES = ("oracle", "oracle-fast", "oracle-pro")
+_PRIMARY_MODEL_NAMES = ("nayru", "farore", "zelda", "hylia", "oracle", "oracle-fast", "oracle-pro")
 _USE_TARGET_ALIASES = {
     "oracle-pro-5090": "oracle-pro-home",
     "oracle-pro-local": "oracle-pro-home",

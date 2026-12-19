@@ -94,13 +94,18 @@ class OracleRegistryBindingTests(unittest.TestCase):
         registry_path = Path(__file__).resolve().parents[1] / "config" / "chat_registry.toml"
         models, _routers = config_mod.load_registry(registry_path)
 
-        self.assertEqual(models["oracle"].tool_profile, "oracle")
-        self.assertEqual(models["oracle-qwen35-9b"].tool_profile, "oracle")
-        self.assertEqual(models["oracle-fast"].tool_profile, "oracle-fast")
-        self.assertEqual(models["oracle-pro"].tool_profile, "oracle-pro")
-        self.assertEqual(models["oracle-pro"].model_id, "gguf/zelda/qwen3-oracle-14b-v8-q4km.gguf")
-        self.assertIn("qwen3-oracle-14b-v8", models["oracle-pro"].aliases)
-        self.assertFalse(models["oracle"].deferred_tools)
+        self.assertEqual(models["nayru"].tool_profile, "oracle")
+        self.assertIn("oracle-qwen35-9b", models["nayru"].aliases)
+        self.assertIn("oracle", models["nayru"].aliases)
+        self.assertEqual(models["farore"].tool_profile, "oracle-fast")
+        self.assertIn("oracle-fast", models["farore"].aliases)
+        self.assertEqual(models["zelda"].tool_profile, "oracle-pro")
+        self.assertEqual(models["zelda"].model_id, "gguf/zelda/qwen3-oracle-14b-v8-q4km.gguf")
+        self.assertIn("qwen3-oracle-14b-v8", models["zelda"].aliases)
+        self.assertIn("oracle-pro", models["zelda"].aliases)
+        self.assertEqual(models["hylia"].model_id, "somaria-27b-v2p7")
+        self.assertIn("somaria-27b-v2p7", models["hylia"].aliases)
+        self.assertFalse(models["nayru"].deferred_tools)
 
 
 class OracleAdapterRoutingTests(unittest.IsolatedAsyncioTestCase):

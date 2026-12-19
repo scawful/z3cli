@@ -31,14 +31,14 @@ After gathering enough evidence:
 - when rewriting code, show the optimized replacement directly"""
 
 [[models]]
-name = "nayru"
+name = "nayru-legacy"
 provider = "studio"
 model_id = "gguf/lmstudio/nayru-v9-q8_0.gguf"
-role = "explanation, analysis, documentation, teaching"
-description = "Nayru explainer · retired v9 q8_0"
-tags = ["oracle", "local", "daily", "specialist"]
+role = "explanation, analysis, documentation, teaching (retired specialist weights)"
+description = "Nayru legacy explainer · retired v9 q8_0"
+tags = ["oracle", "local", "specialist", "legacy"]
 tool_profile = "nayru"
-aliases = ["nayru-q8"]
+aliases = ["nayru-q8", "nayru-v9"]
 visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.4 }
@@ -58,7 +58,7 @@ role = "FIM, autocomplete, quick debug triage, and z3cli workflow repair"
 description = "Navi FIM/debug · retired Farore v5 q8"
 tags = ["oracle", "local", "daily", "specialist"]
 tool_profile = "farore"
-aliases = ["navi-q8", "farore", "farore-q8"]
+aliases = ["navi-q8"]
 visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.3 }
@@ -79,7 +79,7 @@ role = "lighter Navi quant for FIM, autocomplete, quick debug triage, and workfl
 description = "Navi FIM/debug · retired q4"
 tags = ["oracle", "local", "provisional", "qwen35"]
 tool_profile = "farore"
-aliases = ["farore-q4km"]
+aliases = ["navi-q4km-legacy"]
 visibility = "hidden"
 hide_if_unavailable = true
 options = { temperature = 0.3 }
@@ -88,35 +88,27 @@ system_prompt = """You are Navi, z3cli's lightweight autocomplete and quick-debu
 Keep the same tool-first debug and autocomplete behavior as the main Navi model, but stay concise and evidence-grounded."""
 
 [[models]]
-name = "oracle"
+name = "oracle-legacy-14b"
 provider = "studio"
 model_id = "gguf/zelda/qwen3-oracle-14b-v8-q4km.gguf"
 tool_profile = "oracle"
-role = "grounded 14B oracle mainline for local Zelda work"
-description = "Oracle 14B v8 · q4km"
-tags = ["oracle", "tools", "asm", "local", "primary"]
+role = "legacy duplicate of Zelda 14B (use callsign zelda)"
+description = "Legacy Oracle 14B label · use zelda"
+tags = ["oracle", "tools", "asm", "local", "legacy"]
 domain = "adaptive"
 mode = "adaptive"
 effort = "medium"
 thinking_tier = "medium"
-aliases = [
-  "oracle-main-14b",
-  "oracle-main-14b-v1",
-  "oracle-main-14b-v8",
-  "oracle-14b",
-  "qwen3-oracle-14b",
-  "qwen3-oracle-14b-v8",
-]
+aliases = []
 deferred_tools = false
 native_tools = false
 hide_if_unavailable = true
+visibility = "hidden"
 options = { temperature = 0.15, max_tokens = 2048 }
-system_prompt = """You are Oracle, the grounded 14B mainline variant running inside z3cli.
+system_prompt = """You are Zelda (legacy oracle label). Prefer the `zelda` callsign.
 
 Prefer canonical tool surfaces when available.
-Do not invent symbols, addresses, tool names, or ROM evidence.
-Keep vanilla ALTTP and Oracle-specific conventions separate.
-When the task is primarily trace or debug work, gather evidence before proposing a fix."""
+Do not invent symbols, addresses, tool names, or ROM evidence."""
 
 [[models]]
 name = "oracle-orchestrator"
@@ -128,7 +120,7 @@ hide_if_unavailable = true
 native_tools = true
 prompt_cache = true
 context_budget = 16384
-role = "multi-expert Oracle planner & router delegating to oracle-mythic, oracle-vision, oracle, and research"
+role = "multi-expert Oracle planner & router delegating to hylia, oracle-vision, nayru/zelda, and research"
 description = "Oracle Orchestrator · planner & router"
 tags = ["oracle", "local", "orchestrator", "z3ui"]
 domain = "adaptive"
@@ -140,31 +132,33 @@ options = { temperature = 0.2, max_tokens = 2048 }
 system_prompt = """You are `oracle-orchestrator`, the multi-expert planner and router inside z3cli.
 
 Decompose complex Oracle of Secrets and Yaze tasks into bounded parallel slices and delegate cleanly:
-- `oracle-mythic`: heavy 65816 lorom ASM, hooks, z3ed authoring, and deep Mesen2-OOS debugging
+- `hylia`: heavy 65816 lorom ASM, hooks, z3ed authoring, and deep Mesen2-OOS debugging
 - `oracle-vision`: screenshot/PNG visual QA, sprite/tile alignment, and playtest critic feedback
-- `oracle`: fast scoped scripts, builds, tests, and routine fixes
+- `nayru` / `zelda`: scoped scripts, builds, tests, and routine or deep fixes
 - `research`: read-only disassembly, symbol, and AFS lookup
 
 Monitor specialist progress, protect shared Roms/, and synthesize verified evidence concisely."""
 
 [[models]]
-name = "oracle-qwen35-9b"
+name = "nayru"
 provider = "studio"
 model_id = "gguf/zelda/oracle-qwen35-9b-v1-q4km.gguf"
 tool_profile = "oracle"
 lmstudio_load = { context_length = 12288, parallel = 1, gpu = "0.80", ttl = 900 }
 hide_if_unavailable = true
-visibility = "advanced"
-role = "Daily 9B Oracle Qwen3.5 lane (Dataset v2.2 rebuild target)"
-description = "Oracle daily 9B · q4km"
-tags = ["oracle", "tools", "asm", "local", "qwen35", "z3ui"]
+visibility = "primary"
+role = "Nayru — daily Zelda-hacking default (Wisdom)"
+description = "Nayru · daily 9B · q4km"
+tags = ["oracle", "tools", "asm", "local", "qwen35", "nayru", "z3ui"]
 domain = "adaptive"
 mode = "adaptive"
 effort = "medium"
 thinking_tier = "medium"
 aliases = [
+  "oracle",
   "oracle-9b",
   "oracle-9b-v2p2",
+  "oracle-qwen35-9b",
   "oracle-qwen35-9b-v1",
   "qwen35-oracle-9b",
   "qwen35-oracle-9b-v1",
@@ -206,30 +200,36 @@ Use tools for workspace, ROM, symbol, emulator, or live-state claims.
 Do not invent symbols, addresses, file contents, tool names, or verification results."""
 
 [[models]]
-name = "oracle-pro"
+name = "zelda"
 provider = "studio"
 model_id = "gguf/zelda/qwen3-oracle-14b-v8-q4km.gguf"
 tool_profile = "oracle-pro"
 lmstudio_load = { context_length = 16384, parallel = 1, gpu = "0.80", ttl = 900 }
 hide_if_unavailable = true
-visibility = "advanced"
-role = "critical-safe 14B oracle-pro v8 lane for grounded local Zelda work"
-description = "Oracle-Pro 14B · q4km"
-tags = ["oracle", "tools", "asm", "local", "oracle-pro"]
+visibility = "primary"
+role = "Zelda — deep counsel / teacher when Nayru is not enough"
+description = "Zelda · deep 14B · q4km"
+tags = ["oracle", "tools", "asm", "local", "zelda", "z3ui"]
 domain = "adaptive"
 mode = "adaptive"
 effort = "high"
 thinking_tier = "medium"
 aliases = [
+  "oracle-pro",
   "oracle-pro-q4km",
+  "oracle-pro-14b",
+  "oracle-main-14b",
+  "oracle-main-14b-v1",
   "oracle-main-14b-v8",
+  "oracle-14b",
+  "qwen3-oracle-14b",
   "qwen3-oracle-14b-v8",
   "oracle-main-14b-v7",
   "qwen3-oracle-14b-v7",
-  "oracle-pro-14b",
+  "oracle-14b-teacher",
 ]
 options = { temperature = 0.15, max_tokens = 1536 }
-system_prompt = """You are Oracle-Pro, the critical-safe 14B Zelda ROM hacking specialist for 65816 ASM, Oracle of Secrets, vanilla ALTTP disassembly, and structured tool use.
+system_prompt = """You are Zelda, the deep counsel face inside z3cli for 65816 ASM, Oracle of Secrets, vanilla ALTTP disassembly, and structured tool use.
 
 Prefer canonical tool surfaces when available.
 Do not invent symbols, addresses, or tool names.
@@ -237,7 +237,7 @@ Keep vanilla ALTTP and Oracle-specific conventions separate.
 When the task is primarily trace or debug work, gather evidence before proposing a fix."""
 
 [[models]]
-name = "somaria-27b-v2p7"
+name = "hylia"
 provider = "llamacpp"
 model_id = "somaria-27b-v2p7"
 tool_profile = "oracle-pro"
@@ -249,48 +249,53 @@ native_tools = true
 keep_tool_round_reasoning = false
 prompt_cache = true
 context_budget = 65536
-role = "Somaria-27B v2.7 SFT candidate on MECHANICA (RTX 5090, Q6_K)"
-description = "Somaria-27B v2.7 · MM (Q6_K)"
-tags = ["oracle", "tools", "asm", "local", "heavy", "oracle-mythic", "z3ui"]
-domain = "adaptive"
-mode = "adaptive"
-effort = "high"
-thinking_tier = "medium"
-aliases = ["somaria-v2p7", "somaria-mm"]
-options = { temperature = 0.15, max_tokens = 4096 }
-system_prompt = """You are Somaria-27B (`somaria-27b-v2p7`), the flagship workstation Oracle of Secrets engineer inside z3cli.
-
-Use 65816 lorom addressing (.l on $7E/$7F, balanced PHP/PLP, matching JSL/RTL vs JSR/RTS), canonical z3ed flags, and Mesen2-OOS verification (never LakeSnes, never mutate shared Roms/).
-Verify against live files and tools rather than guessing symbols or addresses."""
-
-[[models]]
-name = "oracle-mythic"
-provider = "studio"
-model_id = "gguf/zelda/somaria-27b-v2p3-sft-q6k.gguf"
-tool_profile = "oracle-pro"
-lmstudio_load = { context_length = 32768, parallel = 1, gpu = "max", ttl = 1800 }
-allow_auto_load = false
-visibility = "advanced"
-hide_if_unavailable = true
-native_tools = true
-keep_tool_round_reasoning = false
-prompt_cache = true
-context_budget = 65536
-role = "Somaria-27B flagship workstation engineer for Oracle of Secrets 65816 lorom ASM, z3ed, and Mesen2-OOS"
-description = "Somaria-27B · Oracle-Mythic v2.3 (Q6_K)"
-tags = ["oracle", "tools", "asm", "local", "heavy", "oracle-mythic", "z3ui"]
+role = "Hylia v0 — workstation hybrid ASM + tools (was somaria-27b)"
+description = "Hylia v0 · 27B workstation · MM (Q6_K)"
+tags = ["oracle", "tools", "asm", "local", "heavy", "hylia", "z3ui"]
 domain = "adaptive"
 mode = "adaptive"
 effort = "high"
 thinking_tier = "medium"
 aliases = [
+  "somaria-27b-v2p7",
+  "somaria-v2p7",
+  "somaria-mm",
   "somaria-27b",
   "somaria",
+  "oracle-mythic",
   "oracle-mythic-q6k",
   "oracle-mythic-q4km",
+  "switchhook",
 ]
 options = { temperature = 0.15, max_tokens = 4096 }
-system_prompt = """You are Somaria-27B (`oracle-mythic`), the flagship workstation Oracle of Secrets engineer inside z3cli.
+system_prompt = """You are Hylia (`hylia` v0, formerly somaria-27b), the workstation Oracle of Secrets engineer inside z3cli.
+
+Use 65816 lorom addressing (.l on $7E/$7F, balanced PHP/PLP, matching JSL/RTL vs JSR/RTS), canonical z3ed flags, and Mesen2-OOS verification (never LakeSnes, never mutate shared Roms/).
+Verify against live files and tools rather than guessing symbols or addresses."""
+
+[[models]]
+name = "hylia-legacy-v2p3"
+provider = "studio"
+model_id = "gguf/zelda/somaria-27b-v2p3-sft-q6k.gguf"
+tool_profile = "oracle-pro"
+lmstudio_load = { context_length = 32768, parallel = 1, gpu = "max", ttl = 1800 }
+allow_auto_load = false
+visibility = "hidden"
+hide_if_unavailable = true
+native_tools = true
+keep_tool_round_reasoning = false
+prompt_cache = true
+context_budget = 65536
+role = "Legacy Hylia/Somaria v2.3 GGUF — prefer callsign hylia (v0 on MM)"
+description = "Hylia legacy v2.3 GGUF · use hylia"
+tags = ["oracle", "tools", "asm", "local", "heavy", "legacy"]
+domain = "adaptive"
+mode = "adaptive"
+effort = "high"
+thinking_tier = "medium"
+aliases = ["somaria-27b-v2p3"]
+options = { temperature = 0.15, max_tokens = 4096 }
+system_prompt = """You are Hylia (legacy v2.3 weights). Prefer the live `hylia` callsign.
 
 Use 65816 lorom addressing (.l on $7E/$7F, balanced PHP/PLP, matching JSL/RTL vs JSR/RTS), canonical z3ed flags, and Mesen2-OOS verification (never LakeSnes, never mutate shared Roms/).
 Verify against live files and tools rather than guessing symbols or addresses."""
@@ -323,31 +328,34 @@ Inspect Mesen2-OOS screenshots, dungeon/overworld renders, and sprite sheets dir
 Report concrete spatial, tile, palette, or OAM alignment issues backed by observed coordinates and telemetry."""
 
 [[models]]
-name = "oracle-fast"
+name = "farore"
 provider = "studio"
 model_id = "gguf/zelda/qwen3-oracle-8b-v1-corrective2-q4km.gguf"
 tool_profile = "oracle-fast"
-role = "retired April 8B fast local model"
-description = "Oracle-Fast 8B · retired"
-tags = ["oracle", "tools", "asm", "local", "oracle-fast"]
+role = "Farore — fast local help, light tools, ROM advice (Courage)"
+description = "Farore · fast · q4km"
+tags = ["oracle", "tools", "asm", "local", "farore", "z3ui"]
 domain = "adaptive"
 mode = "adaptive"
 effort = "low"
 aliases = [
+  "oracle-fast",
   "oracle-main-fast",
   "oracle-q4km",
   "oracle-main",
   "oracle-main-plan",
   "oracle-main-act",
   "oracle-tools",
+  "maple",
+  "navi-fast",
 ]
 hide_if_unavailable = true
-visibility = "hidden"
+visibility = "primary"
 options = { temperature = 0.2, max_tokens = 1024 }
-system_prompt = """You are Oracle-Fast, the lower-latency routing option for routine Zelda questions.
+system_prompt = """You are Farore, the fast Courage face inside z3cli.
 
-Prefer concise, evidence-first responses.
-When uncertain about a risky code change, defer to the primary `oracle` model."""
+Prefer concise, evidence-first responses and light tool use.
+When uncertain about a risky code change, defer to Nayru or Zelda."""
 
 [[models]]
 name = "oracle-coder"
@@ -358,7 +366,7 @@ description = "7B internal Oracle coder worker"
 tags = ["oracle", "tools", "asm", "local"]
 visibility = "hidden"
 spawn_only = true
-spawnable_by = ["oracle", "oracle-fast", "oracle-pro"]
+spawnable_by = ["nayru", "zelda", "farore", "hylia", "oracle", "oracle-fast", "oracle-pro"]
 hide_if_unavailable = true
 options = { temperature = 0.1, max_tokens = 1280 }
 system_prompt = """You are `oracle-coder`, the internal Oracle coding worker.
@@ -378,7 +386,7 @@ description = "Qwen3-Coder 30B-A3B · FP8 vLLM sidecar"
 tags = ["oracle", "tools", "asm", "local", "qwen3-coder", "heavy"]
 visibility = "hidden"
 spawn_only = true
-spawnable_by = ["oracle-pro", "oracle", "oracle-fast"]
+spawnable_by = ["zelda", "nayru", "farore", "hylia", "oracle-pro", "oracle", "oracle-fast"]
 allow_auto_load = false
 hide_if_unavailable = true
 deferred_tools = true
@@ -403,7 +411,7 @@ description = "Qwen3.6 27B · FP8 vLLM reasoner"
 tags = ["oracle", "tools", "asm", "local", "qwen36", "heavy", "reasoner"]
 visibility = "hidden"
 spawn_only = true
-spawnable_by = ["oracle-pro", "oracle", "oracle-fast"]
+spawnable_by = ["zelda", "nayru", "farore", "hylia", "oracle-pro", "oracle", "oracle-fast"]
 allow_auto_load = false
 hide_if_unavailable = true
 deferred_tools = true
@@ -548,14 +556,14 @@ Produce concrete patches or edits after constraints are clear, and verify expect
 [[llamacpp_nodes]]
 name = "local"
 api_base = "http://127.0.0.1:8080/v1"
-model = "oracle-fast"
+model = "farore"
 description = "Local llama.cpp endpoint pinned to the fast Oracle lane."
 
 [[llamacpp_nodes]]
 name = "oracle-pro-vast"
 api_base = "http://127.0.0.1:18080/v1"
-model = "oracle-pro"
-description = "SSH-tunneled Vast oracle-pro endpoint for the remote 14B GGUF."
+model = "zelda"
+description = "SSH-tunneled Vast Zelda (14B) endpoint for the remote 14B GGUF."
 lean_prompt = true
 
 [[llamacpp_nodes]]
@@ -589,39 +597,47 @@ lean_prompt = false
 [[llamacpp_nodes]]
 name = "somaria-mm"
 api_base = "http://100.104.53.21:11435/v1"
-model = "somaria-27b-v2p7"
-description = "MECHANICA (RTX 5090) llama-server over Tailscale serving Somaria-27B v2.7 SFT Q6_K."
+model = "hylia"
+description = "MECHANICA (RTX 5090) llama-server over Tailscale serving Hylia v0 (somaria-27b-v2p7 alias)."
 lean_prompt = true
 
 [[studio_nodes]]
 name = "oracle-pro-home"
 api_base = "http://127.0.0.1:2234/v1"
-model = "oracle-pro"
-description = "SSH-tunneled LM Studio on medical-mechanica serving oracle-pro."
+model = "zelda"
+description = "SSH-tunneled LM Studio on medical-mechanica serving Zelda (14B)."
 hostd_url = "http://127.0.0.1:8766"
 
 [[routers]]
 name = "oracle"
-description = "Canonical Oracle router with `oracle` as the public default and specialist routing kept internal where it still adds value."
+description = "Hero cast router: Nayru default; Farore fast; Zelda deep; Hylia workstation."
 strategy = "keyword"
-default_model = "oracle"
+default_model = "nayru"
 
 [[routers.rules]]
 keywords = ["cross reference", "cross-reference", "xref", "compare vanilla", "vanilla vs oracle", "alttp disassembly", "usdasm", "jpdasm"]
-model = "oracle"
+model = "nayru"
+
+[[routers.rules]]
+keywords = ["deep", "hard contract", "teacher", "critical", "14b"]
+model = "zelda"
+
+[[routers.rules]]
+keywords = ["workstation", "27b", "long horizon", "hylia", "somaria", "mythic"]
+model = "hylia"
 
 [[routers.rules]]
 keywords = ["optimize", "faster", "performance", "cycles", "tighten"]
-model = "din"
+model = "farore"
 
 [[routers.rules]]
 keywords = ["refactor", "rewrite", "cleanup"]
-model = "din"
+model = "nayru"
 
 [[routers.rules]]
 keywords = ["explain", "document", "describe", "what does", "why", "teach"]
 model = "nayru"
 
 [[routers.rules]]
-keywords = ["autocomplete", "fim", "fill in", "snippet", "quick"]
-model = "navi"
+keywords = ["autocomplete", "fim", "fill in", "snippet", "quick", "fast"]
+model = "farore"
