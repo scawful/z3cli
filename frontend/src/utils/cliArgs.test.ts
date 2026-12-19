@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { parseCliArgs, shouldSuppressWelcome } from "./cliArgs.js";
+import { isHeadlessInvocation, parseCliArgs, shouldSuppressWelcome } from "./cliArgs.js";
 
 test("parseCliArgs forwards unknown flags untouched", () => {
   const parsed = parseCliArgs(["--rom", "path/to/rom.sfc", "--verbose"]);
@@ -52,4 +52,13 @@ test("shouldSuppressWelcome is true when /resume is queued", () => {
 
 test("shouldSuppressWelcome is true when /resume appears alongside other commands", () => {
   assert.equal(shouldSuppressWelcome(["hello", "/resume last"]), true);
+});
+
+test("isHeadlessInvocation matches the Python launcher's routing", () => {
+  assert.equal(isHeadlessInvocation(["--prompt", "hi"]), true);
+  assert.equal(isHeadlessInvocation(["--prompt=hi"]), true);
+  assert.equal(isHeadlessInvocation(["--headless", "--prompt", "-"]), true);
+  assert.equal(isHeadlessInvocation(["--prompt", "hi", "--route-only"]), false);
+  assert.equal(isHeadlessInvocation(["--legacy-repl", "--prompt", "hi"]), false);
+  assert.equal(isHeadlessInvocation(["--model", "nayru", "--resume"]), false);
 });

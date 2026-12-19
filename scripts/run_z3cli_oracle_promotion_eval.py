@@ -27,7 +27,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PACK = (
-    Path("/Users/scawful/src/training/evals")
+    Path(os.environ.get("Z3CLI_TRAINING_EVALS") or (Path.home() / "src/training/evals"))
     / "oracle_z3cli_promotion_holdout_v1.jsonl"
 )
 DEFAULT_OUT_DIR = REPO_ROOT / "reports" / "oracle-promotion-evals"

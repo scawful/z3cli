@@ -63,6 +63,8 @@ from app.shared_runtime import (
     loaded_model_runtime_infos,
     maybe_reset_engine_for_topic_shift,
     resolve_focus_context as _resolve_focus_context,
+    resolve_keep_tool_round_reasoning,
+    resolve_max_tool_result,
     resolve_request_model_name as _resolve_request_model_name,
     restore_runtime_state as _restore_runtime_state,
     route_list_include_advanced,
@@ -745,9 +747,10 @@ async def stream_response(
             thinking_streamer.finish()
             thinking_streamer = None
 
-    # For local models with tool profiles, truncate large tool results
-    # to avoid flooding the context window.  4000 chars ~= 1000 tokens.
-    max_tool_result = 12000 if target.tool_profile and target.tool_profile != "*" else 0
+    # Truncate huge single-tool payloads for local/bounded models so
+    # unbounded dumps cannot overflow n_ctx.
+    max_tool_result = resolve_max_tool_result(target)
+    keep_tool_round_reasoning = resolve_keep_tool_round_reasoning(target)
     answer_after_grounding_system = (
         build_oracle_answer_after_grounding_prompt(route_prompt)
         if target.name in ORACLE_FAMILY_MODELS
@@ -763,6 +766,8 @@ async def stream_response(
         use_tools=use_native_tools,
         thinking=use_thinking,
         disable_reasoning_prefill=target.disable_reasoning_prefill,
+        keep_tool_round_reasoning=keep_tool_round_reasoning,
+        context_budget=target.context_budget,
         max_tool_result=max_tool_result,
         answer_after_first_grounding=bool(answer_after_grounding_system),
         answer_after_grounding_system=answer_after_grounding_system,

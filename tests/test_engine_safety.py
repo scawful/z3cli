@@ -23,7 +23,7 @@ from core.engine import (
     ToolCallEvent,
     ToolResultEvent,
 )
-from core.provider import CompletionChunk, CompletionRequest, ContentDelta, ToolCallDelta
+from core.provider import CompletionChunk, CompletionRequest, ContentDelta, ToolCallDelta, UsageInfo
 
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "run_z3cli_oracle_promotion_eval.py"
@@ -455,6 +455,77 @@ class StopReasonPropagationTests(unittest.TestCase):
         self.assertFalse(check["passed"])
         self.assertFalse(scored["passed"])
         self.assertEqual(scored["stop_reason"], "length")
+
+
+class CapturingScriptedProvider(ScriptedProvider):
+    def __init__(self, scripts: list[list[CompletionChunk]]):
+        super().__init__(scripts)
+        self.requests: list[CompletionRequest] = []
+
+    async def stream(self, request: CompletionRequest) -> AsyncGenerator[CompletionChunk, None]:
+        self.requests.append(request)
+        async for chunk in super().stream(request):
+            yield chunk
+
+
+class LengthRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grounded_length_cutoff_triggers_one_tools_off_thinking_off_recovery(self) -> None:
+        provider = CapturingScriptedProvider([
+            [
+                CompletionChunk(tool_calls=[ToolCallDelta(id="tc-1", name="echo", arguments="{}")]),
+                CompletionChunk(usage=UsageInfo(prompt_tokens=110, completion_tokens=12), stop_reason="tool_use"),
+            ],
+            [
+                CompletionChunk(content=ContentDelta(reasoning="long thought"), usage=UsageInfo(prompt_tokens=210, completion_tokens=1536), stop_reason="length"),
+            ],
+            [
+                CompletionChunk(content=ContentDelta(text="Recovered answer from tool output."), usage=UsageInfo(prompt_tokens=260, completion_tokens=18), stop_reason="stop"),
+            ],
+        ])
+        engine = ChatEngine(provider=provider, bridge=RecordingBridge())
+
+        events = await _run(engine, thinking=True, context_budget=32768)
+        done = _done(events)
+
+        self.assertTrue(done.recovered_from_length)
+        self.assertEqual(done.stop_reason, "recovered_length")
+        self.assertFalse(done.ok)
+        self.assertEqual("".join(e.text for e in events if isinstance(e, TextEvent)), "Recovered answer from tool output.")
+        self.assertEqual(len(provider.requests), 3)
+        recovery_req = provider.requests[2]
+        self.assertIsNone(recovery_req.tools)
+        self.assertIs(recovery_req.thinking_enabled, False)
+        self.assertFalse(recovery_req.disable_reasoning_prefill)
+        self.assertEqual([r["kind"] for r in done.rounds], ["tool", "answer", "length_recovery"])
+        self.assertFalse(done.rounds[2]["effective_limits"]["tools_enabled"])
+        self.assertFalse(done.rounds[2]["effective_limits"]["thinking_enabled"])
+
+    async def test_ungrounded_length_cutoff_does_not_trigger_recovery(self) -> None:
+        provider = CapturingScriptedProvider([
+            [CompletionChunk(content=ContentDelta(reasoning="only think"), stop_reason="length")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=RecordingBridge())
+
+        done = _done(await _run(engine, thinking=True))
+
+        self.assertFalse(done.recovered_from_length)
+        self.assertEqual(done.stop_reason, "length")
+        self.assertEqual(len(provider.requests), 1)
+
+    async def test_grounded_recovery_runs_only_once_if_recovery_also_truncates(self) -> None:
+        provider = CapturingScriptedProvider([
+            _tool_round(),
+            [CompletionChunk(content=ContentDelta(reasoning="truncated"), stop_reason="length")],
+            [CompletionChunk(content=ContentDelta(reasoning="still no text"), stop_reason="length")],
+        ])
+        engine = ChatEngine(provider=provider, bridge=RecordingBridge())
+
+        done = _done(await _run(engine, thinking=True))
+
+        self.assertFalse(done.recovered_from_length)
+        self.assertEqual(done.stop_reason, "length")
+        self.assertEqual(len(provider.requests), 3)
+        self.assertEqual([r["kind"] for r in done.rounds], ["tool", "answer", "length_recovery"])
 
 
 if __name__ == "__main__":

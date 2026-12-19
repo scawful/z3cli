@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 
-CONTROL_COMMANDS = {"route", "models"}
+CONTROL_COMMANDS = {"route", "models", "playtest-triage"}
 LEGACY_REPL_FLAGS = {"--legacy-repl", "--repl"}
 BACKEND_ONLY_FLAGS = {
     "--list-loaded",
@@ -36,6 +36,7 @@ VALUE_FLAGS = {
     "--mcp-config",
     "--mode",
     "--model",
+    "--output",
     "--port",
     "--prompt",
     "--registry",
@@ -44,6 +45,7 @@ VALUE_FLAGS = {
     "--studio-api-base",
     "--studio-node",
     "--temperature",
+    "--tool-policy",
     "--workspace",
     # Frontend-owned, but it also takes an optional value and should not be
     # mistaken for a control command.
@@ -59,8 +61,15 @@ Usage:
   z3cli --serve [backend flags]
   z3cli --bridge [bridge flags] -- [backend flags]
   z3cli route|models ...
-  z3cli --prompt "..."
+  z3cli --prompt "..." [--tool-policy deny|allow]
+  z3cli --headless --prompt "..." [--tool-policy deny|allow] [backend flags]
   z3cli --legacy-repl
+
+--prompt runs one turn without a TTY and prints the answer. --headless prints
+every turn event as JSON lines instead (the --serve notification names, then a
+final headless/result line). --prompt - reads the message from stdin.
+Exit codes: 0 answered, 1 turn failed, 2 setup/usage error, 3 tool denied by
+--tool-policy (default deny) or timed out, 130 cancelled.
 
 Interactive chat now goes through the Ink UI and its --serve backend. The
 legacy Python REPL is kept only for debugging and compatibility.
@@ -76,6 +85,20 @@ def strip_legacy_repl_flag(argv: list[str]) -> tuple[list[str], bool]:
             continue
         stripped.append(arg)
     return stripped, legacy
+
+
+def is_headless_invocation(argv: list[str]) -> bool:
+    """Return true when argv asks for one scripted turn instead of a UI.
+
+    `--route-only` previews routing without a turn, and the legacy REPL flags
+    keep the old `--prompt` output, so both stay on the legacy path.
+    """
+
+    if any(arg in LEGACY_REPL_FLAGS or arg == "--route-only" for arg in argv):
+        return False
+    if "--headless" in argv:
+        return True
+    return any(arg == "--prompt" or arg.startswith("--prompt=") for arg in argv)
 
 
 def is_backend_only_invocation(argv: list[str]) -> bool:
@@ -136,15 +159,39 @@ def repo_root_from_app_file(app_file: str | Path) -> Path:
     return app_path.parents[2]
 
 
+def _newest_frontend_source_mtime(src_dir: Path) -> float:
+    newest = 0.0
+    for pattern in ("*.ts", "*.tsx"):
+        for path in src_dir.rglob(pattern):
+            if path.name.endswith((".test.ts", ".test.tsx")):
+                continue
+            try:
+                newest = max(newest, path.stat().st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
+def frontend_dist_is_stale(frontend: Path) -> bool:
+    """True when a non-test source file is newer than the built dist entry point."""
+    dist = frontend / "dist" / "index.js"
+    src_dir = frontend / "src"
+    if not dist.exists() or not src_dir.is_dir():
+        return False
+    return _newest_frontend_source_mtime(src_dir) > dist.stat().st_mtime
+
+
 def build_ink_frontend_command(repo_root: Path, argv: list[str]) -> list[str]:
     frontend = repo_root / "frontend"
     dist = frontend / "dist" / "index.js"
     source = frontend / "src" / "index.tsx"
     tsx = frontend / "node_modules" / ".bin" / "tsx"
+    can_run_source = tsx.exists() and source.exists()
 
-    if dist.exists():
+    # A stale dist silently drops frontend fixes, so run the source when tsx can.
+    if dist.exists() and not (can_run_source and frontend_dist_is_stale(frontend)):
         return ["node", str(dist), *argv]
-    if tsx.exists() and source.exists():
+    if can_run_source:
         return [str(tsx), str(source), *argv]
     if (frontend / "package.json").exists() and shutil.which("npm"):
         return ["npm", "--prefix", str(frontend), "run", "dev", "--", *argv]
@@ -156,6 +203,12 @@ def build_ink_frontend_command(repo_root: Path, argv: list[str]) -> list[str]:
 
 def exec_ink_frontend(repo_root: Path, argv: list[str]) -> int:
     cmd = build_ink_frontend_command(repo_root, argv)
+    if cmd[0] != "node" and frontend_dist_is_stale(repo_root / "frontend"):
+        print(
+            "z3cli: frontend/dist is older than frontend/src; running from source. "
+            "Run `npm --prefix frontend run build` to refresh it.",
+            file=sys.stderr,
+        )
     env = os.environ.copy()
     env.setdefault("Z3CLI_PYTHON", sys.executable)
     try:

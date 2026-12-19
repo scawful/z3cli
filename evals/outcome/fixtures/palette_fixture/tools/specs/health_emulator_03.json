@@ -1,0 +1,1 @@
+{"label": "FixtureHealth", "must_contain": ["lda #$A0", "rts"]}

@@ -4,6 +4,7 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { secondsUntil } from "../utils/approvalDeadline.js";
 
 interface ClockStore {
   tick: number;
@@ -74,4 +75,18 @@ export function useAnimatedFrame(
   if (frames.length === 0) return "";
   if (frames.length === 1) return frames[0] ?? "";
   return frames[tick % frames.length] ?? frames[0] ?? "";
+}
+
+/**
+ * Whole seconds until `deadlineAt` (epoch ms), ticking on the shared 1 s clock.
+ * Returns null when there is no deadline.
+ */
+export function useCountdown(deadlineAt: number | undefined): number | null {
+  const hasDeadline = deadlineAt !== undefined;
+  useSyncExternalStore(
+    hasDeadline ? (listener) => subscribeClock(1000, listener) : subscribeStatic,
+    hasDeadline ? () => getClockTick(1000) : staticSnapshot,
+    staticSnapshot,
+  );
+  return hasDeadline ? secondsUntil(deadlineAt, Date.now()) : null;
 }

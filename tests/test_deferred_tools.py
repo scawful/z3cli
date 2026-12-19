@@ -194,6 +194,23 @@ class DeferredToolBridgeTests(unittest.IsolatedAsyncioTestCase):
         # Expose the full count so status reporting is accurate
         self.assertEqual(bridge.tool_count, 1 + 8)
 
+    async def test_repeated_search_reports_already_available_and_loop_warning(self) -> None:
+        bridge = DeferredToolBridge(MockFullBridge())
+        first = json.loads(await bridge.call_tool(TOOL_SEARCH_NAME, {"query": "read_memory", "limit": 1}))
+        self.assertEqual(first["revealed"], ["read_memory"])
+        self.assertEqual(first["already_available"], [])
+        self.assertNotIn("warning", first)
+
+        second = json.loads(await bridge.call_tool(TOOL_SEARCH_NAME, {"query": "read_memory", "limit": 1}))
+        self.assertEqual(second["revealed"], [])
+        self.assertEqual(second["already_available"], ["read_memory"])
+        self.assertIn("ALREADY loaded", second["hint"])
+        self.assertIn("LOOP DETECTED", second.get("warning", ""))
+
+        empty_match = json.loads(await bridge.call_tool(TOOL_SEARCH_NAME, {"query": "zzznomatch"}))
+        self.assertEqual(empty_match["matched"], 0)
+        self.assertIn("No tool matched", empty_match["hint"])
+
 
 class IntegrationWithEngineTests(unittest.IsolatedAsyncioTestCase):
     """Smoke-test that re-fetching tools per round picks up newly-revealed tools."""

@@ -1,0 +1,10 @@
+# Verification for the outcome-eval fixture. The build step is a synthetic spec check,
+# not an assembler. Smoke test assertions need an owned Mesen2 session; offline runs report
+# emulator-required tasks as unverified.
+patch_path = "src/main.asm"
+scenario = "fixture_entry"
+frames = 30
+assertions = ["LinkHealth > 0"]
+capture_screenshot = true
+build_argv = ["python3", "tools/check_fixture.py"]
+build_timeout_s = 30

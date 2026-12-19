@@ -12,9 +12,11 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useApp, useInput } from "ink";
+import { Box, Text, useApp } from "ink";
 import { ScrollView, type ScrollViewRef } from "ink-scroll-view";
 import { useBackend } from "../hooks/useBackend.js";
+import { useAppHotkeys } from "../hooks/useAppHotkeys.js";
+import { useBatchCommands } from "../hooks/useBatchCommands.js";
 import { useSettings } from "../hooks/useSettings.js";
 import { SettingsContext } from "../contexts/SettingsContext.js";
 import { dispatchCommand, executeShell, normalizeSessions } from "../commands/index.js";
@@ -40,12 +42,12 @@ import { useTerminalSize } from "../hooks/useTerminalWidth.js";
 import { shouldSuppressWelcome } from "../utils/cliArgs.js";
 import {
   computeContextPanelLayout,
+  computeStatusBarRows,
   computeTranscriptViewportHeight,
   groupMessages,
-  isReasoningCollapseHotkey,
   shouldShowKeyHintBar,
 } from "../utils/transcript.js";
-import { estimateContextWindow } from "../utils/models.js";
+import { estimateContextUsage } from "../utils/models.js";
 
 // ---------------------------------------------------------------------------
 // Loading screen
@@ -85,16 +87,6 @@ export type PromptSubmission =
   | { kind: "message"; text: string; attachments: AttachmentMeta[]; constructRefs: ConstructRef[] }
   | { kind: "command"; cmd: string; args: string[] };
 
-export interface StreamingCancelHotkeyState {
-  isStreaming: boolean;
-  rawModeSupported: boolean;
-  settingsOpen: boolean;
-  helpOpen: boolean;
-  modelManagerOpen: boolean;
-  hasPendingPermission: boolean;
-  hasPendingReview: boolean;
-}
-
 export { KEYBOARD_LEGEND_ITEMS } from "./KeyHintBar.js";
 
 export function classifyPromptSubmission(
@@ -119,23 +111,8 @@ export function classifyPromptSubmission(
   return { kind: "command", cmd, args };
 }
 
-export function shouldEnableStreamingCancelHotkeys(
-  state: StreamingCancelHotkeyState,
-): boolean {
-  return (
-    state.rawModeSupported
-    && state.isStreaming
-    && !state.settingsOpen
-    && !state.helpOpen
-    && !state.modelManagerOpen
-    && !state.hasPendingPermission
-    && !state.hasPendingReview
-  );
-}
-
 export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }: AppProps): React.ReactElement {
   const { exit } = useApp();
-  const ranBatch = useRef(false);
   const transcriptScrollRef = useRef<ScrollViewRef | null>(null);
   const contextScrollRef = useRef<ScrollViewRef | null>(null);
 
@@ -194,10 +171,12 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
     width: terminalWidth,
     modalOpen,
   });
+  const statusBarRows = computeStatusBarRows(terminalWidth);
   const transcriptViewportHeight = computeTranscriptViewportHeight(
     terminalRows,
     keyHintBarVisible,
     backendErrorVisible,
+    statusBarRows,
   );
 
   // Build the command context once per render cycle so dispatchCommand
@@ -238,62 +217,19 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
     void dispatchCommand(submission.cmd, submission.args, commandCtx);
   }, [sendMessage, commandCtx]);
 
-  // Escape cancels streaming; Shift+Tab cycles UI mode.
-  useInput(
-    (input, key) => {
-      const ctrlChar = key.ctrl ? input.toLowerCase() : "";
-      if (key.escape || ctrlChar === "c" || input === "\x03") cancelStream();
-    },
-    {
-      isActive: shouldEnableStreamingCancelHotkeys({
-        isStreaming,
-        rawModeSupported: Boolean(process.stdin.isTTY),
-        settingsOpen,
-        helpOpen,
-        modelManagerOpen,
-        hasPendingPermission: Boolean(pendingPermission),
-        hasPendingReview: Boolean(pendingReview),
-      }),
-    },
-  );
-
-  useInput(
-    (input, key) => {
-      if (isReasoningCollapseHotkey(input, key)) {
-        toggleSetting("collapseReasoning");
-      }
-    },
-    {
-      isActive:
-        Boolean(process.stdin.isTTY)
-        && !settingsOpen
-        && !helpOpen
-        && !modelManagerOpen
-        && !pendingPermission
-        && !pendingReview,
-    },
-  );
-
-  // Escape dismisses the backend error banner when it's the most prominent
-  // surface. Only active when nothing else (streaming, modals) owns Escape.
-  useInput(
-    (_input, key) => {
-      if (key.escape) {
-        setDismissedErrorCount(config?.requestErrorCount ?? 0);
-      }
-    },
-    {
-      isActive:
-        Boolean(process.stdin.isTTY)
-        && backendErrorVisible
-        && !isStreaming
-        && !settingsOpen
-        && !helpOpen
-        && !modelManagerOpen
-        && !pendingPermission
-        && !pendingReview,
-    },
-  );
+  useAppHotkeys({
+    isStreaming,
+    settingsOpen,
+    helpOpen,
+    modelManagerOpen,
+    hasPendingPermission: Boolean(pendingPermission),
+    hasPendingReview: Boolean(pendingReview),
+    backendErrorVisible,
+    cancelStream,
+    toggleReasoning: () => toggleSetting("collapseReasoning"),
+    dismissBackendError: () => setDismissedErrorCount(config?.requestErrorCount ?? 0),
+  });
+  useBatchCommands(batchCommands, Boolean(config), commandCtx, sendMessage);
 
   // Admin mode auto-approves any pending tool permission request.
   useEffect(() => {
@@ -302,37 +238,32 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
     }
   }, [pendingPermission, settings.uiMode, approveTool]);
 
+  const userMessageCount = useMemo(
+    () => Math.max(config?.sessionMessages ?? 0, messages.filter((m) => m.role === "user").length),
+    [config?.sessionMessages, messages],
+  );
+
   // Keep the exit-banner snapshot fresh so index.tsx can render it after unmount.
   useEffect(() => {
     if (!onSummaryUpdate || !config) return;
     onSummaryUpdate({
       model: config.activeModel,
       sessionPath: config.sessionPath,
-      messageCount: Math.max(
-        config.sessionMessages ?? 0,
-        messages.filter((m) => m.role === "user").length,
-      ),
+      messageCount: userMessageCount,
       promptTokens,
       completionTokens,
       cacheReadTokens,
       cacheCreationTokens,
     });
   }, [
-    onSummaryUpdate, config, messages,
+    onSummaryUpdate, config, userMessageCount,
     promptTokens, completionTokens, cacheReadTokens, cacheCreationTokens,
   ]);
 
-  // Context usage estimate (0–100) based on current transcript content.
-  const { contextPercent, contextWindow } = useMemo(() => {
-    if (!config) {
-      return { contextPercent: 0, contextWindow: 0 };
-    }
-    const estimatedTokens = messages.reduce((sum, message) =>
-      message.role === "system" ? sum : sum + Math.ceil(message.content.length / 4), 0);
-    const window = estimateContextWindow(config.activeModel, config.models);
-    const percent = window > 0 ? Math.min(100, Math.round((estimatedTokens / window) * 100)) : 0;
-    return { contextPercent: percent, contextWindow: window };
-  }, [config, messages]);
+  const { percent: contextPercent, window: contextWindow } = useMemo(
+    () => (config ? estimateContextUsage(messages, config.activeModel, config.models) : { percent: 0, window: 0 }),
+    [config, messages],
+  );
 
   const groupedMessages = useMemo(() => groupMessages(messages), [messages]);
   const contextPanelLayout = useMemo(
@@ -361,26 +292,6 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
       cancelled = true;
     };
   }, [config?.sessionPath, sendCommand]);
-
-  // Run batch commands once after config arrives.
-  useEffect(() => {
-    if (!config || ranBatch.current || batchCommands.length === 0) return;
-    ranBatch.current = true;
-    const pause = () => new Promise<void>((r) => setTimeout(r, 60));
-    void (async () => {
-      for (const line of batchCommands) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        if (!trimmed.startsWith("/")) {
-          await sendMessage(trimmed).catch(() => undefined);
-        } else {
-          const [cmd, ...args] = trimmed.split(/\s+/) as [string, ...string[]];
-          await dispatchCommand(cmd, args, commandCtx);
-        }
-        await pause();
-      }
-    })();
-  }, [batchCommands, config, commandCtx, sendMessage]);
 
   if (!config) return <ConnectingSpinner theme={settings.theme} />;
 
@@ -448,10 +359,7 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
                     contextWindow={contextWindow}
                     promptTokens={promptTokens}
                     completionTokens={completionTokens}
-                    userMessageCount={Math.max(
-                      config.sessionMessages ?? 0,
-                      messages.filter((m) => m.role === "user").length,
-                    )}
+                    userMessageCount={userMessageCount}
                     recentSessions={recentSessions}
                     draftFiles={draftFiles}
                     draftConstructRefs={draftConstructRefs}
@@ -483,6 +391,7 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
             workspace={config.workspace}
             arguments={pendingPermission.arguments}
             reason={pendingPermission.reason}
+            deadlineAt={pendingPermission.deadlineAt}
             onApproveOnce={() => void approveTool()}
             onApproveSession={() => void approveToolForSession()}
             onDenyOnce={() => void denyTool()}
@@ -497,6 +406,7 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
             diffLines={pendingReview.diffLines}
             omitted={pendingReview.omitted}
             verificationCommands={pendingReview.verificationCommands}
+            deadlineAt={pendingReview.deadlineAt}
             onAccept={() => void acceptToolReview()}
             onReject={() => void rejectToolReview()}
           />
@@ -530,10 +440,7 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
           model={config.activeModel}
           serverCount={config.servers.length}
           toolCount={config.toolCount}
-          messageCount={Math.max(
-            config.sessionMessages ?? 0,
-            messages.filter((m) => m.role === "user").length,
-          )}
+          messageCount={userMessageCount}
           promptTokens={promptTokens}
           completionTokens={completionTokens}
           cacheReadTokens={cacheReadTokens}
@@ -543,6 +450,7 @@ export function App({ pythonPath, backendArgs, batchCommands, onSummaryUpdate }:
           warningCount={config.warnings.length}
           toolsEnabled={config.toolsEnabled}
           focusFile={config.focusFile}
+          stacked={statusBarRows > 1}
         />
 
         <KeyHintBar visible={keyHintBarVisible} />

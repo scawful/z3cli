@@ -20,6 +20,7 @@ import { useSettingsContext } from "../contexts/SettingsContext.js";
 import type { Message } from "../ipc/protocol.js";
 import {
   collapseToolResult,
+  formatToolDuration,
   parseToolArguments,
   summarizeToolInvocation,
   summarizeToolResult,
@@ -27,9 +28,12 @@ import {
 import { constructToken } from "../utils/prompt.js";
 import { showTranscriptThinking } from "../utils/thinking.js";
 import { ThinkingTraceBlock } from "./ThinkingTraceBlock.js";
+import { SOLO_BUBBLE_RHYTHM, type BubbleRhythm } from "../utils/transcript.js";
 
 interface MessageBubbleProps {
   message: Message;
+  /** Header/margin joins with same-speaker neighbours; TranscriptScroll computes it. */
+  rhythm?: BubbleRhythm;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,10 +116,15 @@ function ConstructRefList({
 // MessageBubble
 // ---------------------------------------------------------------------------
 
-export function MessageBubble({ message }: MessageBubbleProps): React.ReactElement {
+export function MessageBubble({
+  message,
+  rhythm = SOLO_BUBBLE_RHYTHM,
+}: MessageBubbleProps): React.ReactElement {
   const { settings, colors } = useSettingsContext();
-  const { role, content, toolName, toolServer, toolArguments, model, attachments, constructRefs, thinking } = message;
+  const { role, content, toolName, toolServer, toolArguments, model, attachments, constructRefs, thinking, durationMs } = message;
   const showReasoning = showTranscriptThinking(settings.showThinking);
+  const marginTop = rhythm.joinAbove ? 0 : 1;
+  const marginBottom = rhythm.joinBelow ? 0 : 1;
 
   if (role === "tool" && toolArguments !== undefined && !content) {
     const server = toolServer ?? "";
@@ -128,8 +137,8 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
       <Box flexDirection="column" paddingLeft={1}>
         <Box gap={1}>
           <Text color={sc}>{ts}</Text>
-          {server ? <Text dimColor>{server} {symbols.arrow}</Text> : null}
           <Text bold color={sc}>{toolName ?? "tool"}</Text>
+          {server ? <Text dimColor>{symbols.dot} {server}</Text> : null}
           {summary && summary !== (toolName ?? "tool") ? (
             <Text dimColor>{symbols.dot} {summary}</Text>
           ) : null}
@@ -158,6 +167,9 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
           {toolName ? <Text color={resultColor}>{toolSymbol(toolName)} {toolName}</Text> : null}
           <Text dimColor>{symbols.arrow}</Text>
           <Text color={resultColor}>{summary}</Text>
+          {durationMs !== undefined ? (
+            <Text dimColor>{symbols.dot} {formatToolDuration(durationMs)}</Text>
+          ) : null}
         </Box>
         {denied ? null : rich ? (
           <Box paddingLeft={1}>
@@ -186,8 +198,8 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
   if (role === "user") {
     return (
       <Box
-        marginTop={1}
-        marginBottom={1}
+        marginTop={marginTop}
+        marginBottom={marginBottom}
         paddingLeft={1}
         borderStyle="single"
         borderColor={colors.user}
@@ -196,14 +208,16 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
         borderRight={false}
         flexDirection="column"
       >
-        <Box justifyContent="space-between">
-          <Box gap={1}>
-            <Text bold color={colors.user}>{symbols.arrowRight} you</Text>
+        {rhythm.showHeader ? (
+          <Box justifyContent="space-between">
+            <Box gap={1}>
+              <Text bold color={colors.user}>{symbols.arrowRight} you</Text>
+            </Box>
+            {settings.showTimestamps
+              ? <Text dimColor>{formatTime(message.timestamp)}</Text>
+              : null}
           </Box>
-          {settings.showTimestamps
-            ? <Text dimColor>{formatTime(message.timestamp)}</Text>
-            : null}
-        </Box>
+        ) : null}
         <Text wrap="wrap">{content}</Text>
         {attachments && attachments.length > 0 ? (
           <AttachmentList attachments={attachments} />
@@ -218,8 +232,8 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
   if (role === "system") {
     return (
       <Box
-        marginTop={1}
-        marginBottom={1}
+        marginTop={marginTop}
+        marginBottom={marginBottom}
         paddingLeft={1}
         borderStyle="single"
         borderColor={colors.nayru}
@@ -228,10 +242,12 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
         borderRight={false}
         flexDirection="column"
       >
-        <Box gap={1}>
-          <Text color={colors.nayru} bold>[Navi]</Text>
-          <Text italic dimColor>Hey! Listen!</Text>
-        </Box>
+        {rhythm.showHeader ? (
+          <Box gap={1}>
+            <Text color={colors.nayru} bold>[Navi]</Text>
+            <Text italic dimColor>Hey! Listen!</Text>
+          </Box>
+        ) : null}
         <Markdown>{content}</Markdown>
       </Box>
     );
@@ -247,8 +263,8 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
   const ms = model ? modelSymbol(model) : symbols.triforceSmall;
   return (
     <Box
-      marginTop={1}
-      marginBottom={1}
+      marginTop={marginTop}
+      marginBottom={marginBottom}
       paddingLeft={1}
       borderStyle="single"
       borderColor={mc}
@@ -257,15 +273,17 @@ export function MessageBubble({ message }: MessageBubbleProps): React.ReactEleme
       borderRight={false}
       flexDirection="column"
     >
-      <Box justifyContent="space-between" gap={1}>
-        <Box gap={1}>
-          <Text color={mc}>{ms}</Text>
-          <Text bold color={mc}>{model || "Oracle"}</Text>
+      {rhythm.showHeader ? (
+        <Box justifyContent="space-between" gap={1}>
+          <Box gap={1}>
+            <Text color={mc}>{ms}</Text>
+            <Text bold color={mc}>{model || "Oracle"}</Text>
+          </Box>
+          {settings.showTimestamps
+            ? <Text dimColor>{formatTime(message.timestamp)}</Text>
+            : null}
         </Box>
-        {settings.showTimestamps
-          ? <Text dimColor>{formatTime(message.timestamp)}</Text>
-          : null}
-      </Box>
+      ) : null}
       <Box flexDirection="column" paddingLeft={1}>
         {visibleThinking ? <ThinkingTraceBlock content={visibleThinking} mode="head" label="reasoning trace" /> : null}
         {visibleContent.trim() ? <Markdown>{visibleContent}</Markdown> : null}

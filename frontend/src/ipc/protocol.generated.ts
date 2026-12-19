@@ -181,6 +181,7 @@ export interface MessageParams {
   construct_refs?: ConstructRef[] | null;
   request_id?: string | null;
   span_id?: string | null;
+  duration_ms?: number;
 }
 
 export interface DoneParams {
@@ -192,6 +193,8 @@ export interface DoneParams {
   request_id?: string;
   end_status?: string;
   stop_reason?: string;
+  rounds?: Record<string, unknown>[];
+  recovered_from_length?: boolean;
 }
 
 export interface ReadyModelInfo {
@@ -348,6 +351,8 @@ export interface ToolPermissionRequestParams {
   server: string;
   arguments: string;
   reason?: string;
+  timeout_s?: number;
+  decision?: "allow" | "deny";
 }
 
 export interface ToolReviewRequestParams {
@@ -359,6 +364,8 @@ export interface ToolReviewRequestParams {
   diff_lines: string[];
   omitted: number;
   verification_commands?: string[];
+  timeout_s?: number;
+  decision?: "accept" | "reject";
 }
 
 export interface ContextCompactedParams {
@@ -547,6 +554,16 @@ export interface ToolReviewNotification extends JsonRpcNotification {
   params: ToolReviewRequestParams;
 }
 
+export interface VerificationResultNotification extends JsonRpcNotification {
+  method: "verification/result";
+  params: VerificationResultParams;
+}
+
+export interface RoutingDecisionNotification extends JsonRpcNotification {
+  method: "routing/decision";
+  params: RoutingDecisionParams;
+}
+
 export interface SubagentStartNotification extends JsonRpcNotification {
   method: "subagent/start";
   params: SubagentStartParams;
@@ -599,6 +616,8 @@ export type BackendEvent =
   | ToolPermissionNotification
   | ContextCompactedNotification
   | ToolReviewNotification
+  | VerificationResultNotification
+  | RoutingDecisionNotification
   | SubagentStartNotification
   | SubagentTextNotification
   | SubagentThinkingNotification

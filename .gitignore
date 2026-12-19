@@ -16,6 +16,7 @@ frontend/dist/
 frontend/*.tsbuildinfo
 frontend/.tmp/
 ios/ZeldaRemoteCore/.build/
+macos/build/
 
 # Editor
 .DS_Store

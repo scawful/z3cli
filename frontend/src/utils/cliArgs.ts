@@ -22,6 +22,20 @@ export function shouldSuppressWelcome(commands: readonly string[]): boolean {
 }
 
 /**
+ * True when argv asks for a one-shot headless turn instead of the TUI.
+ * Mirrors `is_headless_invocation` in src/app/launcher.py: `--prompt` or
+ * `--headless` select it, unless `--route-only` or a legacy REPL flag
+ * sends the run to the legacy path.
+ */
+export function isHeadlessInvocation(argv: readonly string[]): boolean {
+  if (argv.some((arg) => arg === "--legacy-repl" || arg === "--repl" || arg === "--route-only")) {
+    return false;
+  }
+  if (argv.includes("--headless")) return true;
+  return argv.some((arg) => arg === "--prompt" || arg.startsWith("--prompt="));
+}
+
+/**
  * Parse frontend-owned flags out of argv. Unknown flags are forwarded
  * untouched so the backend can still handle them.
  */

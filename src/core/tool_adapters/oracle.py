@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import Lock
 
 from core.tool_adapters.base import AdapterTool, ToolAdapter
+from core.workspace_tools import WORKSPACE_SEARCH_PARAMETERS
 
 
 _REGISTER_DATA_PATH = Path(__file__).parent / "data" / "snes_registers.json"
@@ -119,7 +120,9 @@ class OracleAdapter(ToolAdapter):
     """Compact read-only tool surface for the local Oracle profile."""
 
     PROFILE_NAME = "oracle"
-    WRITE_TOOLS = frozenset()
+    # workspace_shell runs arbitrary commands, so it must never be classed as
+    # a read: auto-read and plan modes would otherwise run it unprompted.
+    WRITE_TOOLS = frozenset({"workspace_shell"})
 
     def _define_tools(self) -> list[AdapterTool]:
         return [
@@ -262,7 +265,8 @@ class OracleAdapter(ToolAdapter):
             AdapterTool(
                 name="workspace_read",
                 description=(
-                    "Read a file or list a directory under the active Oracle workspace. "
+                    "Read a file (supports start_line/end_line pagination and in-file query "
+                    "search) or list a directory under the active Oracle workspace. "
                     "Use before answering questions about current source files, local "
                     "project layout, or exact code contents."
                 ),
@@ -273,6 +277,17 @@ class OracleAdapter(ToolAdapter):
                             "type": "string",
                             "description": "Workspace-relative path, or an absolute path inside the active workspace.",
                         },
+                        "start_line": {
+                            "type": "integer",
+                            "description": "1-based starting line number when reading a file (default 1).",
+                            "default": 1,
+                            "minimum": 1,
+                        },
+                        "end_line": {
+                            "type": "integer",
+                            "description": "Optional 1-based inclusive ending line number.",
+                            "minimum": 1,
+                        },
                         "max_lines": {
                             "type": "integer",
                             "description": "Maximum file lines to include.",
@@ -280,8 +295,44 @@ class OracleAdapter(ToolAdapter):
                             "minimum": 1,
                             "maximum": 1000,
                         },
+                        "query": {
+                            "type": "string",
+                            "description": "Optional case-insensitive search text to jump to matching lines (+2 context) inside a file; A|B matches any of the pieces.",
+                        },
                     },
                     "required": ["path"],
+                },
+            ),
+            AdapterTool(
+                name="workspace_search",
+                description=(
+                    "Read-only text search across every tracked file in the active Oracle "
+                    "workspace (ASM, JSON, Python, docs); returns path:line matches. Use it "
+                    "to find every reference before claiming none remain."
+                ),
+                parameters=WORKSPACE_SEARCH_PARAMETERS,
+            ),
+            AdapterTool(
+                name="workspace_shell",
+                description=(
+                    "Run a bounded shell command inside the active Oracle workspace "
+                    "(e.g. git log/diff, rg, pytest, python3 validation scripts). "
+                    "Available to both main agents and subagents."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "Shell command to execute inside the workspace root.",
+                        },
+                        "timeout_s": {
+                            "type": "integer",
+                            "description": "Optional timeout in seconds (default 30, max 120).",
+                            "default": 30,
+                        },
+                    },
+                    "required": ["command"],
                 },
             ),
         ]
@@ -361,15 +412,46 @@ class OracleAdapter(ToolAdapter):
             return self._lookup_register(arguments.get("query") or "")
 
         if name == "workspace_read":
-            payload = {
+            payload: dict = {
                 "path": _first_non_empty(
                     arguments, "path", "file", "filepath", "file_path", "value"
                 )
             }
+            start_line = _integer_argument(arguments, "start_line", "offset", default=0)
+            if start_line:
+                payload["start_line"] = start_line
+            end_line = _integer_argument(arguments, "end_line", default=0)
+            if end_line:
+                payload["end_line"] = end_line
             max_lines = _integer_argument(arguments, "max_lines", "limit", default=0)
             if max_lines:
                 payload["max_lines"] = max_lines
+            query = _first_non_empty(arguments, "query", "pattern", "search")
+            if query:
+                payload["query"] = query
             return await self._call_on("workspace", "workspace_read", payload)
+
+        if name == "workspace_search":
+            payload_search: dict = {
+                "pattern": _first_non_empty(arguments, "pattern", "query", "text", "symbol", "value"),
+            }
+            for key in ("path_glob", "regex", "ignore_case", "max_results"):
+                if key in arguments:
+                    payload_search[key] = arguments[key]
+            if "path_glob" not in payload_search:
+                glob = _first_non_empty(arguments, "path", "glob", "include")
+                if glob:
+                    payload_search["path_glob"] = glob
+            return await self._call_on("workspace", "workspace_search", payload_search)
+
+        if name == "workspace_shell":
+            payload_sh: dict = {
+                "command": _first_non_empty(arguments, "command", "cmd", "value")
+            }
+            timeout_s = _integer_argument(arguments, "timeout_s", "timeout", default=0)
+            if timeout_s:
+                payload_sh["timeout_s"] = timeout_s
+            return await self._call_on("workspace", "workspace_shell", payload_sh)
 
         return await super()._dispatch(name, arguments)
 

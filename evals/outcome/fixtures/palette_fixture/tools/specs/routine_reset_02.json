@@ -1,0 +1,1 @@
+{"label": "FixtureReset", "must_contain": ["lda #$18", "sta $7EF36C", "rts"]}

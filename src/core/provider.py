@@ -13,11 +13,40 @@ import base64
 import contextlib
 import json
 import os
+import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import AsyncGenerator, Protocol
 from urllib.parse import urlparse
 
 import httpx
+
+_IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def encode_image_content_part(path: Path, *, max_bytes: int = 4 * 1024 * 1024) -> dict:
+    """Encode a local image file as an OpenAI-compatible `image_url` content block."""
+    resolved = Path(path).expanduser()
+    if not resolved.is_file():
+        raise ValueError(f"Image file not found: {resolved}")
+    ext = resolved.suffix.lower()
+    mime = _IMAGE_MIME_TYPES.get(ext)
+    if not mime:
+        raise ValueError(f"Unsupported image extension {ext!r}; expected {sorted(_IMAGE_MIME_TYPES)}")
+    raw = resolved.read_bytes()
+    if len(raw) > max_bytes:
+        raise ValueError(f"Image exceeds max_bytes limit ({len(raw)} > {max_bytes}): {resolved.name}")
+    encoded = base64.b64encode(raw).decode("ascii")
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime};base64,{encoded}"},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +107,9 @@ class CompletionRequest:
     # templates that support assistant prefill continuation. This avoids
     # generating hidden reasoning tokens when a model profile opts out.
     disable_reasoning_prefill: bool = False
+    # Per-request override to suppress thinking via backend request kwargs
+    # without altering existing assistant-prefill behavior on callers.
+    thinking_enabled: bool | None = None
 
 
 @dataclass
@@ -138,7 +170,8 @@ class LocalProvider:
     and Ollama's OpenAI-compatible API.
     """
 
-    def __init__(self, api_base: str, timeout: float = 300.0):
+    def __init__(self, api_base: str, timeout: float = 300.0, *, seed: int | None = None):
+        self.set_seed(seed)
         self._api_base = api_base.rstrip("/")
         self._client = httpx.AsyncClient(
             base_url=self._api_base, timeout=timeout,
@@ -147,6 +180,11 @@ class LocalProvider:
     @property
     def name(self) -> str:
         return "local"
+
+    def set_seed(self, seed: int | None) -> None:
+        if seed is not None and type(seed) is not int:
+            raise ValueError("Local provider seed must be an integer or None")
+        self._seed = seed
 
     async def stream(
         self,
@@ -160,9 +198,15 @@ class LocalProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        if request.disable_reasoning_prefill:
-            # LM Studio renders Qwen3.5/3.8 templates with thinking on unless told otherwise.
+        if self._seed is not None:
+            payload["seed"] = self._seed
+        if request.disable_reasoning_prefill or request.thinking_enabled is False:
+            # LM Studio uses reasoning_effort="none"; llama-server --jinja uses chat_template_kwargs.
             payload["reasoning_effort"] = "none"
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if request.prompt_cache:
+            # Used by llama.cpp server for KV prefix reuse; ignored by backends without it.
+            payload["cache_prompt"] = True
         if request.tools:
             payload["tools"] = request.tools
             payload["tool_choice"] = request.tool_choice
@@ -189,14 +233,21 @@ class LocalProvider:
                 except json.JSONDecodeError:
                     continue
 
-                # Parse usage
+                # Parse usage (OpenAI prompt_tokens_details.cached_tokens or llama.cpp timings.cache_n)
                 usage_info = None
                 raw_usage = chunk.get("usage")
+                raw_timings = chunk.get("timings")
+                timings_cache = int(raw_timings.get("cache_n", 0) or 0) if isinstance(raw_timings, dict) else 0
                 if isinstance(raw_usage, dict):
+                    details = raw_usage.get("prompt_tokens_details")
+                    cached = int(details.get("cached_tokens", 0) or 0) if isinstance(details, dict) else 0
                     usage_info = UsageInfo(
                         prompt_tokens=raw_usage.get("prompt_tokens", 0),
                         completion_tokens=raw_usage.get("completion_tokens", 0),
+                        cache_read_tokens=cached or timings_cache,
                     )
+                elif timings_cache:
+                    usage_info = UsageInfo(cache_read_tokens=timings_cache)
 
                 choices = chunk.get("choices", [])
                 if not choices:
@@ -258,6 +309,62 @@ class LocalProvider:
     async def close(self) -> None:
         await self._client.aclose()
 
+    async def warm_prefix(
+        self,
+        *,
+        model_id: str,
+        system: str,
+        tools: list[dict] | None = None,
+        timeout: float = 30.0,
+    ) -> dict:
+        """Warm the backend KV cache on a frozen system prefix without raising on offline endpoints."""
+        t0 = time.monotonic()
+        payload: dict = {
+            "model": model_id,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": "ping"},
+            ],
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "stream": False,
+            "cache_prompt": True,
+        }
+        if tools:
+            payload["tools"] = tools
+        try:
+            resp = await self._client.post("/chat/completions", json=payload, timeout=timeout)
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            if resp.status_code != 200:
+                return {
+                    "ok": False,
+                    "model_id": model_id,
+                    "error": f"API {resp.status_code}: {resp.text[:240]}",
+                    "elapsed_ms": elapsed_ms,
+                }
+            data = resp.json() if resp.content else {}
+            raw_usage = data.get("usage") if isinstance(data, dict) else {}
+            raw_timings = data.get("timings") if isinstance(data, dict) else {}
+            details = raw_usage.get("prompt_tokens_details") if isinstance(raw_usage, dict) else None
+            cached_tokens = int(details.get("cached_tokens", 0) or 0) if isinstance(details, dict) else 0
+            timings_cache = int(raw_timings.get("cache_n", 0) or 0) if isinstance(raw_timings, dict) else 0
+            prompt_tokens = int(raw_usage.get("prompt_tokens", 0) or 0) if isinstance(raw_usage, dict) else 0
+            return {
+                "ok": True,
+                "model_id": model_id,
+                "prompt_tokens": prompt_tokens,
+                "cache_read_tokens": cached_tokens or timings_cache,
+                "elapsed_ms": elapsed_ms,
+            }
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            return {
+                "ok": False,
+                "model_id": model_id,
+                "error": str(exc) or exc.__class__.__name__,
+                "elapsed_ms": elapsed_ms,
+            }
+
     async def complete(
         self,
         *,
@@ -281,6 +388,8 @@ class LocalProvider:
             "temperature": temperature,
             "stream": False,
         }
+        if self._seed is not None:
+            payload["seed"] = self._seed
         if stop:
             payload["stop"] = stop
         request_kwargs: dict = {}
@@ -361,8 +470,9 @@ class SSHOpenAIProvider:
             "max_tokens": request.max_tokens,
             "stream": False,
         }
-        if request.disable_reasoning_prefill:
+        if request.disable_reasoning_prefill or request.thinking_enabled is False:
             payload["reasoning_effort"] = "none"
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if request.tools:
             payload["tools"] = request.tools
             payload["tool_choice"] = request.tool_choice

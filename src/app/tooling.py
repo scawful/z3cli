@@ -13,9 +13,11 @@ from core.rom_project import RomProject
 from protocol.mcp_bridge import MCPBridge
 from core.tool_bridge import CompositeBridge, ReadOnlyBridge, ToolBridge
 from core.tool_adapters import get_adapter
+from protocol.afs_skills_bridge import AfsSkillsBridge
 from protocol.asm_reference_bridge import AsmReferenceBridge
 from protocol.asm_symbol_bridge import AsmSymbolBridge
 from protocol.asm_test_bridge import AsmTestBridge
+from protocol.frontier_cli_bridge import FrontierCLIBridge
 from protocol.mesen_fallback_bridge import MesenFallbackBridge
 from protocol.z3asm_bridge import Z3asmBridge
 from protocol.z3ed_bridge import Z3edBridge
@@ -66,6 +68,8 @@ async def connect_tool_bridge(
     *,
     rom_path: Path | None = None,
     enable_z3ed: bool = True,
+    enable_afs_skills: bool = True,
+    enable_frontier_cli: bool = True,
 ) -> tuple[ToolBridge | None, list[str]]:
     """Connect all tool sources and return a unified bridge.
 
@@ -107,6 +111,7 @@ async def connect_tool_bridge(
             bridges.append(asm_reference)
 
     z3ed_connected = False
+    z3ed_bridge: Z3edBridge | None = None
     if enable_z3ed:
         z3ed_bridge = Z3edBridge(project)
         z3ed_warnings = await z3ed_bridge.connect()
@@ -138,10 +143,33 @@ async def connect_tool_bridge(
     if asm_workflow_bridge.tool_count > 0:
         bridges.append(asm_workflow_bridge)
 
+    if enable_afs_skills:
+        try:
+            afs_skills_bridge = AfsSkillsBridge(workspace)
+            warnings.extend(await afs_skills_bridge.connect())
+            if afs_skills_bridge.tool_count > 0:
+                bridges.append(afs_skills_bridge)
+        except Exception as exc:
+            warnings.append(f"afs_skills bridge unavailable: {exc}")
+
+    if enable_frontier_cli:
+        try:
+            frontier_bridge = FrontierCLIBridge(workspace)
+            warnings.extend(await frontier_bridge.connect())
+            if frontier_bridge.tool_count > 0:
+                bridges.append(frontier_bridge)
+        except Exception as exc:
+            warnings.append(f"frontier_cli bridge unavailable: {exc}")
+
     if len(bridges) == 1:
         return bridges[0], warnings
     if len(bridges) > 1:
-        composite = CompositeBridge(bridges)
+        composite = CompositeBridge()
+        for bridge in bridges:
+            composite.add_bridge(
+                bridge,
+                priority=10 if bridge is z3ed_bridge else 0,
+            )
         for collision in composite.collisions:
             warnings.append(f"tool collision: {collision.describe()}")
         return composite, warnings
@@ -176,6 +204,8 @@ def _build_capability_bridges(bridge: ToolBridge) -> dict[str, ToolBridge]:
     asm_bridge: ToolBridge | None = None
     workflow_bridge: ToolBridge | None = None
     workspace_bridge: ToolBridge | None = None
+    afs_skills_bridge: ToolBridge | None = None
+    frontier_bridge: ToolBridge | None = None
     rom_bridge: ToolBridge | None = None
     emulator_bridge: ToolBridge | None = None
     reference_bridge: ToolBridge | None = None
@@ -197,6 +227,10 @@ def _build_capability_bridges(bridge: ToolBridge) -> dict[str, ToolBridge]:
             workflow_bridge = child
         elif isinstance(child, WorkspaceContextBridge):
             workspace_bridge = child
+        elif isinstance(child, AfsSkillsBridge):
+            afs_skills_bridge = child
+        elif isinstance(child, FrontierCLIBridge):
+            frontier_bridge = child
         elif isinstance(child, AsmReferenceBridge):
             caps["asm_reference"] = child
         elif isinstance(child, MCPBridge):
@@ -212,6 +246,10 @@ def _build_capability_bridges(bridge: ToolBridge) -> dict[str, ToolBridge]:
         caps["workflow"] = workflow_bridge
     if workspace_bridge is not None:
         caps["workspace"] = workspace_bridge
+    if afs_skills_bridge is not None:
+        caps["afs_skills"] = afs_skills_bridge
+    if frontier_bridge is not None:
+        caps["frontier"] = frontier_bridge
 
     reference_bridge = mcp_reference_bridge
     if reference_bridge is not None:
@@ -261,7 +299,12 @@ def wrap_bridge_for_model(
         capability_bridges = _build_capability_bridges(bridge)
         adapter = get_adapter(tool_profile, capability_bridges)
         if adapter is not None:
-            result = adapter
+            companions = [
+                capability_bridges[key]
+                for key in ("afs_skills", "frontier")
+                if key in capability_bridges
+            ]
+            result = CompositeBridge([adapter, *companions]) if companions else adapter
 
     if deferred_tools:
         result = DeferredToolBridge(result, core=core_tools)

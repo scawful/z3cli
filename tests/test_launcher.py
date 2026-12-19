@@ -66,6 +66,31 @@ class LauncherPolicyTests(unittest.TestCase):
                 [str(tsx), str(source), "--resume", "last"],
             )
 
+    def test_frontend_command_skips_stale_dist_when_tsx_is_available(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "frontend" / "dist" / "index.js"
+            tsx = root / "frontend" / "node_modules" / ".bin" / "tsx"
+            source = root / "frontend" / "src" / "index.tsx"
+            test_file = root / "frontend" / "src" / "index.test.ts"
+            for path in (dist, tsx, source):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("", encoding="utf-8")
+            test_file.write_text("", encoding="utf-8")
+            os.utime(dist, (1_000, 1_000))
+            os.utime(source, (500, 500))
+            os.utime(test_file, (2_000, 2_000))
+
+            # A newer test file alone does not make dist stale.
+            self.assertEqual(build_ink_frontend_command(root, []), ["node", str(dist)])
+
+            os.utime(source, (2_000, 2_000))
+            self.assertEqual(build_ink_frontend_command(root, []), [str(tsx), str(source)])
+
+            tsx.unlink()
+            # Without tsx, a stale dist is still better than nothing.
+            self.assertEqual(build_ink_frontend_command(root, []), ["node", str(dist)])
+
     def test_repo_root_finds_checkout_ancestor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -12,16 +12,27 @@ import contextlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 import httpx
 
-from core.compaction import ConversationCompactor
+from core.compaction import (
+    ConversationCompactor,
+    estimate_message_tokens,
+    estimate_messages_tokens,
+    estimate_tokens,
+)
 from core.provider import (
     CompletionRequest, CompletionChunk, LocalProvider, Provider, ProviderError,
     create_provider,
 )
-from core.tool_bridge import ToolBridge
+from core.tool_bridge import (
+    _DRY_RUN_KEY,
+    _WRITE_ARG_KEYS,
+    ToolBridge,
+    _arg_key,
+    _is_write_tool,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -65,8 +76,9 @@ class DoneEvent:
 
     ``stop_reason`` is ``complete`` only for a clean turn. Other values:
     ``cancelled``, ``denied`` (a tool call was refused), ``length``
-    (provider truncated the answer), ``empty`` (no visible answer), and
-    ``max_rounds``.
+    (provider truncated the answer), ``recovered_length`` (tools-off
+    wrap-up answered after a grounded ``length`` cutoff), ``empty`` (no
+    visible answer), and ``max_rounds``.
     """
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -75,6 +87,8 @@ class DoneEvent:
     cache_read_tokens: int = 0
     stop_reason: str = "complete"
     denied_tool_calls: int = 0
+    rounds: list[dict[str, Any]] = field(default_factory=list)
+    recovered_from_length: bool = False
 
     @property
     def ok(self) -> bool:
@@ -109,15 +123,27 @@ class _ChatState:
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_cache_creation: int = 0
+    elided_tool_results: int = 0
+    context_forced_answer: bool = False
     total_cache_read: int = 0
     cancelled: bool = False
     done: bool = False
     last_tool_round_grounded: bool = False
+    grounded_tool_results: int = 0
+    executed_tool_calls: int = 0
     answer_round_retried: bool = False
+    length_recovery_attempted: bool = False
+    recovered_from_length: bool = False
     stop_reason: str = ""
     halt: bool = False
     denied_tool_calls: int = 0
     denied_signatures: set[tuple[str, str]] = field(default_factory=set)
+    seen_readonly_tool_calls: dict[tuple[str, str], int] = field(default_factory=dict)
+    full_skill_list_loaded: bool = False
+    redundant_skill_list_blocks: int = 0
+    force_answer_next_round: bool = False
+    forced_answer_round: bool = False
+    round_stats: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -128,6 +154,10 @@ class _RoundOutput:
     thinking_content: str = ""
     tool_calls: list[dict] = field(default_factory=list)
     finish_reason: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +262,76 @@ class _ThinkingParser:
         return 0
 
 
+# In-turn context guard. Pre-prompt compaction keeps the current turn
+# verbatim, so a long tool loop can outgrow the server's context window
+# (llama.cpp answers 400 exceed_context_size_error and the turn is lost).
+_TURN_CONTEXT_TARGET_RATIO = 0.85
+_TURN_CONTEXT_KEEP_RECENT_TOOL_RESULTS = 4
+_CONTEXT_FULL_ANSWER_PROMPT = (
+    "The context window is nearly full. Do not call more tools. Answer now from the "
+    "evidence already gathered, and list what you could not check."
+)
+
+
+def _turn_context_limit(
+    context_budget: int, max_tokens: int, tools_schema_tokens: int = 0, *, scale: float = 1.0,
+) -> int:
+    """Prompt target for one round in *estimated* tokens, leaving room for the reply.
+
+    ``scale`` is real prompt tokens per estimated token (>= 1), so a denser
+    tokenizer shrinks the limit the estimate is compared against.
+    """
+    if context_budget <= 0:
+        return 0
+    room = context_budget - max(0, max_tokens) - max(0, tools_schema_tokens)
+    return max(0, int(room * _TURN_CONTEXT_TARGET_RATIO / max(1.0, scale)))
+
+
+def _fit_turn_to_context(
+    messages: list[dict],
+    *,
+    turn_start: int,
+    limit: int,
+    keep_recent: int = _TURN_CONTEXT_KEEP_RECENT_TOOL_RESULTS,
+) -> tuple[int, int]:
+    """Shorten the oldest tool results of the current turn until under ``limit``.
+
+    Returns ``(elided_count, estimated_tokens_after)``. The newest ``keep_recent``
+    tool results stay whole; an elided result keeps its first line so the model
+    still knows what the call returned and can re-run it if needed.
+    """
+    total = sum(estimate_message_tokens(m) for m in messages)
+    if limit <= 0 or total <= limit:
+        return 0, total
+    tool_indexes = [
+        idx for idx in range(max(0, turn_start), len(messages))
+        if messages[idx].get("role") == "tool"
+        and isinstance(messages[idx].get("content"), str)
+        and not messages[idx]["content"].startswith("[elided")
+    ]
+    candidates = tool_indexes[:-keep_recent] if keep_recent > 0 else tool_indexes
+    elided = 0
+    for idx in candidates:
+        if total <= limit:
+            break
+        msg = messages[idx]
+        content = msg["content"]
+        first = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+        if len(first) > 200:
+            first = first[:197] + "..."
+        replacement = (
+            f"[elided to fit context: {first} ({len(content)} chars). "
+            "Re-run the call if you still need the full result.]"
+        )
+        if len(replacement) >= len(content):
+            continue
+        before = estimate_message_tokens(msg)
+        messages[idx] = {**msg, "content": replacement}
+        total += estimate_message_tokens(messages[idx]) - before
+        elided += 1
+    return elided, total
+
+
 _ANSWER_ROUND_PROSE_RETRY_PROMPT = (
     "Tool calls are closed for this turn. Do not emit <tool_call> or any other "
     "tool syntax. Answer the user's question now in plain prose using only the "
@@ -264,6 +364,7 @@ _GROUNDING_TOOL_NAMES = {
     "rom_read",
     "cpu_state",
     "workspace_read",
+    "workspace_search",
 }
 _GROUNDING_HEX_ADDRESS_RE = re.compile(r"(?:\$[0-9A-Fa-f]{2,6}|0x[0-9A-Fa-f]{2,6})")
 _GROUNDING_QUERY_VALUE_RE = r"(?P<value>\$[0-9A-Fa-f]{2,6}|0x[0-9A-Fa-f]{2,6}|[A-Za-z_][A-Za-z0-9_]*)"
@@ -595,6 +696,7 @@ def _parse_function_style_tool_call(raw: str) -> dict:
 def _default_bare_argument_key(tool_name: str) -> str:
     return {
         "workspace_read": "path",
+        "workspace_search": "pattern",
         "label_lookup": "query",
         "grep_disasm": "query",
         "register_doc": "query",
@@ -902,22 +1004,119 @@ def _extract_xml_tool_calls(text: str) -> list[dict]:
     return result
 
 
-def _truncate_tool_result(result: str, max_chars: int) -> str:
+_LARGE_RESULT_HINTS = {
+    "dungeon_minecart_audit": (
+        'Hint: pass room="0xNN" (not all=true) or call dungeon_list_sprites(room="0xNN").'
+    ),
+    "dungeon_describe_room": (
+        'Hint: omit include_objects for overview/relationships, or call '
+        'dungeon_list_sprites(room="0xNN") to inspect sprites.'
+    ),
+}
+
+
+def _compact_json_node(node: Any, sample_n: int, threshold: int, depth: int) -> Any:
+    if isinstance(node, dict) and depth < 3:
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if isinstance(v, list) and len(json.dumps(v, ensure_ascii=False)) > threshold:
+                out[k] = {
+                    "_truncated": True,
+                    "total_items": len(v),
+                    "shown_items": min(sample_n, len(v)),
+                    "sample": v[:sample_n],
+                }
+            elif isinstance(v, dict):
+                out[k] = _compact_json_node(v, sample_n, threshold, depth + 1)
+            else:
+                out[k] = v
+        return out
+    return node
+
+
+def _compact_skill_catalog(parsed: dict[str, Any], max_chars: int) -> str | None:
+    """Trim skill descriptions before dropping skill entries in large list_skills results."""
+    skills = parsed.get("skills")
+    if not isinstance(skills, list) or not skills:
+        return None
+    if not all(isinstance(item, dict) and "name" in item for item in skills):
+        return None
+    for desc_limit in (160, 120, 80, 40, 0):
+        slim_skills: list[dict[str, str]] = []
+        for item in skills:
+            name = str(item.get("name") or "")
+            entry: dict[str, str] = {"name": name}
+            if desc_limit > 0:
+                desc = str(item.get("description") or "").strip()
+                if desc:
+                    entry["description"] = (
+                        desc[:desc_limit].rstrip() + "..."
+                        if len(desc) > desc_limit
+                        else desc
+                    )
+            slim_skills.append(entry)
+        candidate = {**parsed, "skills": slim_skills}
+        pretty = json.dumps(candidate, indent=2, ensure_ascii=False)
+        if len(pretty) <= max_chars:
+            return pretty
+        tight = json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))
+        if len(tight) <= max_chars:
+            return tight
+    return None
+
+
+def _compact_large_json_tool_result(result: str, max_chars: int) -> str | None:
+    """Compact oversized list fields inside JSON object outputs while keeping sibling keys."""
+    stripped = str(result or "").lstrip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    skill_compacted = _compact_skill_catalog(parsed, max_chars)
+    if skill_compacted is not None:
+        return skill_compacted
+
+    threshold = max(512, max_chars // 4)
+    for sample_n in (8, 4, 2, 0):
+        compacted = _compact_json_node(parsed, sample_n, threshold, 0)
+        if compacted == parsed:
+            return None
+        pretty = json.dumps(compacted, indent=2, ensure_ascii=False)
+        if len(pretty) <= max_chars:
+            return pretty
+        tight = json.dumps(compacted, ensure_ascii=False, separators=(",", ":"))
+        if len(tight) <= max_chars:
+            return tight
+    return None
+
+
+def _truncate_tool_result(result: str, max_chars: int, *, tool_name: str = "") -> str:
     """Truncate a tool result if it exceeds *max_chars*.
 
     Preserves the first and last portions of the result so the model
     sees context from both ends, with a truncation marker in the middle.
+    For structured JSON objects, first compacts oversized array fields
+    so sibling metadata keys remain valid and unclipped.
     """
     if max_chars <= 0 or len(result) <= max_chars:
         return result
+    compacted = _compact_large_json_tool_result(result, max_chars)
+    if compacted is not None:
+        return compacted
     keep = max_chars // 2
     lines = result.splitlines()
     total_lines = len(lines)
-    return (
-        result[:keep]
-        + f"\n\n... [truncated {len(result) - max_chars} chars, {total_lines} total lines] ...\n\n"
-        + result[-keep:]
-    )
+    hint = _LARGE_RESULT_HINTS.get(tool_name, "")
+    marker = f"\n\n... [truncated {len(result) - max_chars} chars, {total_lines} total lines"
+    if hint:
+        marker += f" — {hint}"
+    marker += "] ...\n\n"
+    return result[:keep] + marker + result[-keep:]
 
 
 def summarize_tool_result_for_history(
@@ -1005,6 +1204,146 @@ def _tool_result_is_grounding_success(tool_name: str, result: str) -> bool:
     if "error reading memory" in lowered:
         return False
     return True
+
+
+_LENGTH_RECOVERY_PROMPT = (
+    "You reached the output length limit before writing a visible answer. "
+    "Using only the tool results already collected above, write the final answer now "
+    "in plain text. Do not call tools and do not output <think> blocks."
+)
+
+
+def _tool_result_is_substantive_evidence(tool_name: str, result: str) -> bool:
+    """Return True when a tool call returned non-error evidence worth summarizing."""
+    normalized = str(tool_name or "").strip().lower()
+    if not normalized or normalized == "tool_search":
+        return False
+    text = str(result or "").strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if lowered.startswith((
+        "error:",
+        "error ",
+        "loop detected:",
+        "[tool call denied",
+        "[tool execution error]",
+        "[tool execution timed out",
+    )):
+        return False
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get("ok") is False:
+        return False
+    return True
+
+
+_MUTATING_TOOL_TOKENS = frozenset({
+    "write",
+    "edit",
+    "patch",
+    "apply",
+    "delete",
+    "remove",
+    "create",
+    "save",
+    "set",
+    "reset",
+    "step",
+    "press",
+    "input",
+    "load",
+    "exec",
+    "shell",
+    "bash",
+    "terminal",
+})
+
+
+def _tool_exempt_from_dup_guard(tool_name: str) -> bool:
+    """Return True for tools that maintain their own loop guard (e.g., tool_search)."""
+    return str(tool_name or "").strip().lower() == "tool_search"
+
+
+def _is_mutating_tool(
+    tool_name: str,
+    args: dict[str, Any],
+    bridge: ToolBridge | None = None,
+) -> bool:
+    """Return True when *tool_name* / *args* can mutate workspace or emulator state."""
+    for key, val in args.items():
+        norm_key = _arg_key(str(key))
+        if norm_key in _WRITE_ARG_KEYS and val is True:
+            return True
+        if norm_key == _DRY_RUN_KEY and val is False:
+            return True
+    if bridge is not None:
+        inner = getattr(bridge, "is_write_tool", None)
+        if inner is not None:
+            try:
+                declared = inner(tool_name)
+            except Exception:
+                declared = None
+            if declared is True:
+                return True
+    if _is_write_tool(tool_name):
+        return True
+    normalized = str(tool_name or "").strip().lower()
+    if normalized in {"run_command", "apply_patch", "edit_file", "write_file"}:
+        return True
+    tokens = set(re.split(r"[_\-.]+", normalized))
+    return bool(tokens & _MUTATING_TOOL_TOKENS)
+
+
+def _canonical_tool_signature(tool_name: str, args: dict[str, Any]) -> tuple[str, str]:
+    """Return a canonical `(name, sorted_json)` signature for duplicate detection."""
+    try:
+        canonical_args = json.dumps(args, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    except TypeError:
+        canonical_args = json.dumps(repr(args))
+    return (str(tool_name or "").strip(), canonical_args)
+
+
+def _record_round_stats(
+    *,
+    state: _ChatState,
+    output: _RoundOutput,
+    kind: str,
+    tool_names: list[str],
+    visible_text: str,
+    max_tokens: int,
+    context_budget: int,
+    max_tool_result: int,
+    max_rounds: int,
+    tools_enabled: bool,
+    thinking_enabled: bool,
+    keep_tool_round_reasoning: bool,
+) -> None:
+    """Record per-round token usage and effective limits on ``state.round_stats``."""
+    cleaned_visible = _strip_think_for_tool_parsing(_strip_think_blocks(visible_text)).strip()
+    state.round_stats.append({
+        "round": len(state.round_stats) + 1,
+        "kind": kind,
+        "prompt_tokens": output.prompt_tokens,
+        "output_tokens": output.completion_tokens,
+        "cache_read_tokens": output.cache_read_tokens,
+        "cache_creation_tokens": output.cache_creation_tokens,
+        "finish_reason": output.finish_reason,
+        "tool_calls": tool_names,
+        "thinking_chars": len(output.thinking_content),
+        "visible_chars": len(cleaned_visible),
+        "effective_limits": {
+            "max_tokens": max_tokens,
+            "context_budget": context_budget,
+            "max_tool_result": max_tool_result,
+            "max_rounds": max_rounds,
+            "tools_enabled": tools_enabled,
+            "thinking_enabled": thinking_enabled,
+            "keep_tool_round_reasoning": keep_tool_round_reasoning,
+        },
+    })
 
 
 def _merge_system_prompt(base: str, extra: str) -> str:
@@ -1209,19 +1548,21 @@ class ChatEngine:
 
     async def chat(
         self,
-        message: str,
+        message: str | list[dict],
         model_id: str,
         system: str = "",
         temperature: float = 0.3,
         max_tokens: int = 2048,
         use_tools: bool = True,
-        max_rounds: int = 8,
+        max_rounds: int = 24,
         thinking: bool = False,
         strip_thinking: bool = True,
         max_tool_result: int = 0,
         prompt_cache: bool = True,
         disable_reasoning_prefill: bool = False,
         keep_reasoning: bool = True,
+        keep_tool_round_reasoning: bool = True,
+        context_budget: int = 0,
         answer_after_first_grounding: bool = False,
         answer_after_grounding_system: str = "",
         allow_manual_tool_calls: bool | None = None,
@@ -1249,8 +1590,14 @@ class ChatEngine:
         # ``use_tools`` controls native provider tool schemas. Some local
         # Qwen lanes use manual XML calls instead, so execution permission is a
         # separate gate.
-        allow_tool_execution = use_tools if allow_manual_tool_calls is None else allow_manual_tool_calls
+        allow_manual_execution = use_tools if allow_manual_tool_calls is None else allow_manual_tool_calls
+        allow_tool_execution = use_tools or allow_manual_execution
         base_system = system
+        effective_base_system = base_system or (
+            str(self.messages[0].get("content") or "")
+            if self.messages and self.messages[0].get("role") == "system"
+            else ""
+        )
         round_system = base_system
         if round_system:
             self.set_system(round_system)
@@ -1261,15 +1608,55 @@ class ChatEngine:
             yield evt
 
         self.messages.append({"role": "user", "content": message})
+        if not keep_tool_round_reasoning:
+            for idx, msg in enumerate(self.messages):
+                if msg.get("role") == "assistant" and msg.get("tool_calls") and "reasoning_content" in msg:
+                    self.messages[idx] = {k: v for k, v in msg.items() if k != "reasoning_content"}
+
+        effective_context_budget = context_budget or (
+            getattr(self._compactor, "context_budget", 0) if self._compactor is not None else 0
+        )
 
         state = _ChatState()
         # Native thinking happens on the provider side for Anthropic;
         # local providers expose <think> blocks that the XML parser picks up.
         use_xml_thinking = thinking and self._provider.name not in ("anthropic",)
 
+        turn_start = len(self.messages) - 1
+        tools_schema_tokens = 0
+        if use_tools and self.bridge is not None:
+            with contextlib.suppress(Exception):
+                tools_schema_tokens = estimate_tokens(json.dumps(self.bridge.get_openai_tools()))
+        # Real prompt tokens per estimated token, learned from each round's usage.
+        # Oracle ASM/JSON tokenizes far denser than the chars/3.7 estimate.
+        token_scale = 1.0
+        request_estimate = 0
+
         for round_idx in range(max_rounds + 1):
             if round_system:
                 self.set_system(round_system)
+            turn_context_limit = _turn_context_limit(
+                effective_context_budget, max_tokens, 0, scale=token_scale,
+            ) - tools_schema_tokens if effective_context_budget > 0 else 0
+            if round_idx > 0 and turn_context_limit > 0 and use_tools:
+                elided, est_tokens = _fit_turn_to_context(
+                    self.messages, turn_start=turn_start, limit=turn_context_limit,
+                )
+                state.elided_tool_results += elided
+                if est_tokens > turn_context_limit:
+                    # Eliding was not enough: finish with an answer instead of a 400.
+                    state.context_forced_answer = True
+                    use_tools = False
+                    allow_tool_execution = False
+                    current_system = round_system or (
+                        self.messages[0].get("content", "")
+                        if self.messages and self.messages[0].get("role") == "system" else ""
+                    )
+                    round_system = _merge_system_prompt(current_system, _CONTEXT_FULL_ANSWER_PROMPT)
+                    self.set_system(round_system)
+            round_thinking = bool(thinking and not state.answer_round_retried)
+            if effective_context_budget > 0:
+                request_estimate = estimate_messages_tokens(self.messages) + tools_schema_tokens
             output = _RoundOutput()
             async for evt in self._stream_round(
                 state=state,
@@ -1279,15 +1666,19 @@ class ChatEngine:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 use_tools=use_tools,
-                use_xml_thinking=use_xml_thinking,
-                thinking=thinking,
+                use_xml_thinking=use_xml_thinking and round_thinking,
+                thinking=round_thinking,
                 prompt_cache=prompt_cache,
                 disable_reasoning_prefill=disable_reasoning_prefill,
+                thinking_enabled=False if state.answer_round_retried else None,
             ):
                 yield evt
 
             if state.done:
                 return
+
+            if request_estimate > 0 and output.prompt_tokens > 0:
+                token_scale = max(token_scale, output.prompt_tokens / request_estimate)
 
             history_content = output.content
             if thinking and strip_thinking and output.thinking_content:
@@ -1306,29 +1697,105 @@ class ChatEngine:
             # Fallback path: some local models emit tool calls as XML in
             # reasoning content rather than in the tool_calls delta.
             tool_calls = output.tool_calls if allow_tool_execution else []
-            if allow_tool_execution and not tool_calls and output.content:
+            if allow_tool_execution and allow_manual_execution and not tool_calls and output.content:
                 xml_calls = _extract_xml_tool_calls(
                     _strip_think_for_tool_parsing(output.content),
                 )
                 if xml_calls:
                     tool_calls = xml_calls
 
+            _record_round_stats(
+                state=state,
+                output=output,
+                kind="tool" if tool_calls else "answer",
+                tool_names=[str(tc.get("name") or "") for tc in tool_calls],
+                visible_text=history_content,
+                max_tokens=max_tokens,
+                context_budget=effective_context_budget,
+                max_tool_result=max_tool_result,
+                max_rounds=max_rounds,
+                tools_enabled=bool(use_tools),
+                thinking_enabled=bool(round_thinking and not disable_reasoning_prefill),
+                keep_tool_round_reasoning=bool(keep_reasoning and keep_tool_round_reasoning),
+            )
+
             if not tool_calls:
-                answer_round_no_answer = (
-                    answer_after_first_grounding
-                    and not allow_tool_execution
-                    and not _content_has_plain_answer(history_content)
+                visible_answer = _strip_think_for_tool_parsing(_strip_think_blocks(history_content)).strip()
+                has_plain_answer = _content_has_plain_answer(visible_answer)
+                should_recover_from_length = (
+                    output.finish_reason in ("length", "max_tokens")
+                    and not visible_answer
+                    and state.grounded_tool_results > 0
+                    and not state.length_recovery_attempted
                 )
-                if answer_round_no_answer and not state.answer_round_retried:
-                    # The model spent its tools-disabled answer round emitting
-                    # another (suppressed) tool call. Retry once with an
-                    # explicit prose-only instruction before falling back.
+                if should_recover_from_length:
+                    state.length_recovery_attempted = True
+                    async for evt in self._run_recovery_round(
+                        state=state,
+                        message=message,
+                        model_id=model_id,
+                        system=round_system,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        prompt_cache=prompt_cache,
+                        disable_reasoning_prefill=disable_reasoning_prefill,
+                        effective_context_budget=effective_context_budget,
+                        max_tool_result=max_tool_result,
+                        max_rounds=max_rounds,
+                        strip_thinking=strip_thinking,
+                        kind="length_recovery",
+                        append_user_prompt=_LENGTH_RECOVERY_PROMPT,
+                        is_length_recovery=True,
+                    ):
+                        yield evt
+                    return
+
+                answer_round_no_answer = (
+                    (answer_after_first_grounding or state.forced_answer_round)
+                    and not allow_tool_execution
+                    and not has_plain_answer
+                )
+                empty_after_tools = (
+                    output.finish_reason not in ("length", "max_tokens")
+                    and not has_plain_answer
+                    and state.executed_tool_calls > 0
+                )
+                if (
+                    (
+                        empty_after_tools
+                        or (answer_round_no_answer and output.finish_reason not in ("length", "max_tokens"))
+                    )
+                    and not state.answer_round_retried
+                ):
+                    # Local models can finish with empty/think-only/suppressed-tool
+                    # visible content after tool rounds even outside forced_answer_round.
+                    # Perform one bounded recovery retry with tools and thinking disabled.
                     state.answer_round_retried = True
+                    use_tools = False
+                    allow_tool_execution = False
                     round_system = _merge_system_prompt(
-                        _merge_system_prompt(base_system, answer_after_grounding_system),
+                        _merge_system_prompt(effective_base_system, answer_after_grounding_system),
                         _ANSWER_ROUND_PROSE_RETRY_PROMPT,
                     )
-                    continue
+                    async for evt in self._run_recovery_round(
+                        state=state,
+                        message=message,
+                        model_id=model_id,
+                        system=round_system,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        prompt_cache=prompt_cache,
+                        disable_reasoning_prefill=disable_reasoning_prefill,
+                        effective_context_budget=effective_context_budget,
+                        max_tool_result=max_tool_result,
+                        max_rounds=max_rounds,
+                        strip_thinking=strip_thinking,
+                        kind="empty_recovery",
+                        is_length_recovery=False,
+                    ):
+                        yield evt
+                    return
+
                 if answer_round_no_answer:
                     fallback = _grounded_fallback_answer_from_history(message, self.messages)
                     if fallback:
@@ -1346,7 +1813,7 @@ class ChatEngine:
                 round_idx=round_idx,
                 tool_calls=tool_calls,
                 history_content=history_content,
-                history_reasoning=history_reasoning,
+                history_reasoning=history_reasoning if keep_tool_round_reasoning else "",
                 max_tool_result=max_tool_result,
                 state=state,
             ):
@@ -1358,7 +1825,27 @@ class ChatEngine:
                 yield self._build_done_event(state)
                 return
 
-            if answer_after_first_grounding and state.last_tool_round_grounded:
+            if state.force_answer_next_round:
+                use_tools = False
+                allow_tool_execution = False
+                state.forced_answer_round = True
+                round_system = _merge_system_prompt(
+                    base_system,
+                    "You repeated an identical tool call multiple times. Stop calling tools "
+                    "and write your final answer now using only the evidence already collected "
+                    "in tool results.",
+                )
+                state.force_answer_next_round = False
+            elif max_rounds >= 4 and round_idx == max_rounds - 1 and use_tools:
+                use_tools = False
+                allow_tool_execution = False
+                state.forced_answer_round = True
+                round_system = _merge_system_prompt(
+                    base_system,
+                    "You have reached the tool-calling limit for this turn. Stop calling tools "
+                    "and write your complete final answer now using the evidence already gathered.",
+                )
+            elif answer_after_first_grounding and state.last_tool_round_grounded:
                 use_tools = False
                 allow_tool_execution = False
                 round_system = _merge_system_prompt(base_system, answer_after_grounding_system)
@@ -1370,6 +1857,107 @@ class ChatEngine:
         yield self._build_done_event(state)
 
     # -- orchestration helpers --------------------------------------------
+
+    async def _run_recovery_round(
+        self,
+        *,
+        state: _ChatState,
+        message: str | list[dict],
+        model_id: str,
+        system: str,
+        temperature: float,
+        max_tokens: int,
+        prompt_cache: bool,
+        disable_reasoning_prefill: bool,
+        effective_context_budget: int,
+        max_tool_result: int,
+        max_rounds: int,
+        strip_thinking: bool,
+        kind: str,
+        append_user_prompt: str = "",
+        is_length_recovery: bool = False,
+    ) -> AsyncGenerator[ChatEvent, None]:
+        """Run one bounded tools-off, thinking-off recovery round and finish the turn."""
+        if system:
+            self.set_system(system)
+        if append_user_prompt:
+            self.messages.append({"role": "user", "content": append_user_prompt})
+        rec_output = _RoundOutput()
+        async for evt in self._stream_round(
+            state=state,
+            output=rec_output,
+            model_id=model_id,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            use_tools=False,
+            use_xml_thinking=False,
+            thinking=False,
+            prompt_cache=prompt_cache,
+            disable_reasoning_prefill=False if is_length_recovery else disable_reasoning_prefill,
+            thinking_enabled=False,
+        ):
+            yield evt
+
+        rec_history_content = (
+            rec_output.content
+            if is_length_recovery
+            else (_strip_think_blocks(rec_output.content) if strip_thinking else rec_output.content)
+        )
+        _record_round_stats(
+            state=state,
+            output=rec_output,
+            kind=kind,
+            tool_names=[],
+            visible_text=rec_history_content,
+            max_tokens=max_tokens,
+            context_budget=effective_context_budget,
+            max_tool_result=max_tool_result,
+            max_rounds=max_rounds,
+            tools_enabled=False,
+            thinking_enabled=False,
+            keep_tool_round_reasoning=False,
+        )
+        if state.done:
+            return
+
+        rec_visible = _strip_think_for_tool_parsing(
+            _strip_think_blocks(rec_output.content),
+        ).strip()
+        if state.cancelled:
+            if rec_visible:
+                self.messages.append(_assistant_message(rec_visible, ""))
+            yield self._build_done_event(state)
+            return
+
+        if is_length_recovery:
+            if rec_visible:
+                state.recovered_from_length = True
+                state.stop_reason = (
+                    "recovered_length"
+                    if rec_output.finish_reason not in ("length", "max_tokens")
+                    else "length"
+                )
+                self.messages.append(_assistant_message(rec_visible, ""))
+            else:
+                state.stop_reason = (
+                    "length" if rec_output.finish_reason in ("length", "max_tokens") else "empty"
+                )
+                self.messages.append(_assistant_message(rec_output.content, ""))
+        else:
+            if not _content_has_plain_answer(rec_visible):
+                fallback = _grounded_fallback_answer_from_history(message, self.messages)
+                if fallback:
+                    rec_history_content = fallback
+                    rec_visible = fallback
+                    yield TextEvent(fallback)
+            if rec_output.finish_reason in ("length", "max_tokens"):
+                state.stop_reason = "length"
+            elif not _content_has_plain_answer(rec_visible):
+                state.stop_reason = "empty"
+            self.messages.append(_assistant_message(rec_history_content, ""))
+
+        yield self._build_done_event(state)
 
     async def _maybe_compact(self) -> AsyncGenerator[ChatEvent, None]:
         """Pre-prompt compaction with bounded timeout.
@@ -1442,6 +2030,7 @@ class ChatEngine:
         thinking: bool,
         prompt_cache: bool,
         disable_reasoning_prefill: bool,
+        thinking_enabled: bool | None = None,
     ) -> AsyncGenerator[ChatEvent, None]:
         """Stream one provider completion with retry + cancellation.
 
@@ -1473,6 +2062,7 @@ class ChatEngine:
             tool_choice="auto" if tools else "",
             prompt_cache=prompt_cache,
             disable_reasoning_prefill=disable_reasoning_prefill,
+            thinking_enabled=thinking_enabled,
         )
 
         attempt = 0
@@ -1483,6 +2073,10 @@ class ChatEngine:
             output.thinking_content = ""
             output.tool_calls = []
             output.finish_reason = ""
+            output.prompt_tokens = 0
+            output.completion_tokens = 0
+            output.cache_creation_tokens = 0
+            output.cache_read_tokens = 0
             parser = _ThinkingParser() if use_xml_thinking else None
             reasoning_mode: str | None = None
             reasoning_pending = ""
@@ -1496,10 +2090,10 @@ class ChatEngine:
                         break
 
                     if chunk.usage:
-                        state.total_prompt_tokens += chunk.usage.prompt_tokens
-                        state.total_completion_tokens += chunk.usage.completion_tokens
-                        state.total_cache_creation += chunk.usage.cache_creation_tokens
-                        state.total_cache_read += chunk.usage.cache_read_tokens
+                        output.prompt_tokens += chunk.usage.prompt_tokens
+                        output.completion_tokens += chunk.usage.completion_tokens
+                        output.cache_creation_tokens += chunk.usage.cache_creation_tokens
+                        output.cache_read_tokens += chunk.usage.cache_read_tokens
 
                     if chunk.stop_reason:
                         output.finish_reason = chunk.stop_reason
@@ -1567,6 +2161,11 @@ class ChatEngine:
                         if isinstance(evt, ThinkingEvent):
                             output.thinking_content += evt.text
                         yield evt
+
+                state.total_prompt_tokens += output.prompt_tokens
+                state.total_completion_tokens += output.completion_tokens
+                state.total_cache_creation += output.cache_creation_tokens
+                state.total_cache_read += output.cache_read_tokens
 
                 if local_cancelled:
                     state.cancelled = True
@@ -1746,6 +2345,68 @@ class ChatEngine:
                 yield ErrorEvent(yield_error)
                 return
 
+            canon_sig: tuple[str, str] | None = None
+            tool_name_lower = str(tc["name"] or "").strip().lower()
+            is_mutating = _is_mutating_tool(tc["name"], args, bridge=bridge)
+            if is_mutating:
+                state.seen_readonly_tool_calls.clear()
+                state.full_skill_list_loaded = False
+                state.redundant_skill_list_blocks = 0
+            elif not _tool_exempt_from_dup_guard(tc["name"]):
+                if tool_name_lower == "list_skills" and state.full_skill_list_loaded:
+                    state.redundant_skill_list_blocks += 1
+                    loop_msg = (
+                        "LOOP DETECTED: list_skills already returned the full skill catalog "
+                        "earlier in this turn and it is in history. Do not call list_skills again "
+                        "with a filter; pick the exact relevant skill name from that list and "
+                        "call read_skill directly, or continue with your investigation."
+                    )
+                    if state.redundant_skill_list_blocks >= 2:
+                        state.force_answer_next_round = True
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": loop_msg,
+                    })
+                    yield ToolResultEvent(tc["name"], loop_msg, server, tc_id)
+                    await self._emit_tool_invocation(
+                        tool=tc["name"],
+                        arguments=tc["arguments"],
+                        server=server,
+                        call_id=tc_id,
+                        duration_ms=0.0,
+                        status="duplicate_blocked",
+                    )
+                    continue
+                canon_sig = _canonical_tool_signature(tc["name"], args)
+                prev_count = state.seen_readonly_tool_calls.get(canon_sig, 0)
+                if prev_count >= 1:
+                    seen_count = prev_count + 1
+                    state.seen_readonly_tool_calls[canon_sig] = seen_count
+                    loop_msg = (
+                        f"LOOP DETECTED: identical call to '{tc['name']}' with the same arguments "
+                        "already executed in this turn and its result is in history. Do not repeat "
+                        "it; use the existing tool output, call a different tool if more evidence "
+                        "is needed, or provide your final answer now."
+                    )
+                    if seen_count >= 3:
+                        state.force_answer_next_round = True
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": loop_msg,
+                    })
+                    yield ToolResultEvent(tc["name"], loop_msg, server, tc_id)
+                    await self._emit_tool_invocation(
+                        tool=tc["name"],
+                        arguments=tc["arguments"],
+                        server=server,
+                        call_id=tc_id,
+                        duration_ms=0.0,
+                        status="duplicate_blocked",
+                    )
+                    continue
+
             result, tool_status, tool_exc, local_cancelled = await self._run_one_tool(
                 bridge, tc["name"], args,
             )
@@ -1789,15 +2450,27 @@ class ChatEngine:
                     pass
 
             yield ToolResultEvent(tc["name"], post_result, server, tc_id)
+            state.executed_tool_calls += 1
             if _tool_result_is_grounding_success(tc["name"], post_result):
                 state.last_tool_round_grounded = True
+            if tool_status == "success" and _tool_result_is_substantive_evidence(tc["name"], post_result):
+                state.grounded_tool_results += 1
 
-            # Truncate large results in history to save context window.
-            history_result = summarize_tool_result_for_history(
-                tc["name"],
-                post_result,
-                max_chars=max_tool_result,
-            )
+            # Truncate large results in live history only past max_tool_result.
+            history_result = _truncate_tool_result(post_result, max_tool_result, tool_name=tc["name"])
+            if canon_sig is not None and tool_status == "success":
+                state.seen_readonly_tool_calls[canon_sig] = 1
+                result_was_truncated = (
+                    '"_truncated": true' in history_result
+                    or '"_truncated":true' in history_result
+                    or "... [truncated " in history_result
+                )
+                if (
+                    tool_name_lower == "list_skills"
+                    and not str(args.get("filter") or "").strip()
+                    and not result_was_truncated
+                ):
+                    state.full_skill_list_loaded = True
             self.messages.append({
                 "role": "tool",
                 "tool_call_id": tc_id,
@@ -1848,7 +2521,11 @@ class ChatEngine:
         exc: Exception | None = None
         output = ""
         local_cancelled = False
-        timeout_s = self.tool_timeout_s if self.tool_timeout_s > 0 else None
+        base_timeout = self.tool_timeout_s if self.tool_timeout_s > 0 else None
+        if base_timeout is not None and name == "spawn_subagent":
+            timeout_s: float | None = max(base_timeout, 300.0)
+        else:
+            timeout_s = base_timeout
         try:
             done, _ = await asyncio.wait(
                 {tool_task, cancel_waiter},
@@ -1889,6 +2566,8 @@ class ChatEngine:
             stop_reason = "cancelled"
         elif state.stop_reason:
             stop_reason = state.stop_reason
+        elif state.context_forced_answer:
+            stop_reason = "context_full"
         elif state.denied_tool_calls:
             stop_reason = "denied"
         else:
@@ -1901,6 +2580,8 @@ class ChatEngine:
             cache_read_tokens=state.total_cache_read,
             stop_reason=stop_reason,
             denied_tool_calls=state.denied_tool_calls,
+            rounds=list(state.round_stats),
+            recovered_from_length=state.recovered_from_length,
         )
 
     async def close(self):

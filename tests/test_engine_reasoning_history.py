@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import AsyncGenerator
 
 from core.compaction import estimate_message_tokens
-from core.engine import ChatEngine, TextEvent, ThinkingEvent, ToolResultEvent
-from core.provider import CompletionChunk, CompletionRequest, ContentDelta, OpenAICloudProvider, ToolCallDelta
+from core.engine import ChatEngine, DoneEvent, TextEvent, ThinkingEvent, ToolResultEvent
+from core.provider import CompletionChunk, CompletionRequest, ContentDelta, OpenAICloudProvider, ToolCallDelta, UsageInfo
 from core.session import load_session_bundle, load_session_bundle_without_thinking
 from test_engine_qwen3 import EchoBridge
 
@@ -112,6 +112,57 @@ class UntaggedReasoningTests(unittest.IsolatedAsyncioTestCase):
             engine = ChatEngine(provider=provider)
             [e async for e in engine.chat("q", "qwen3", thinking=True, **kwargs)]
             self.assertEqual(engine.messages[-1], {"role": "assistant", "content": "answer"}, kwargs)
+
+    async def test_keep_tool_round_reasoning_false_keeps_current_turn_thinking_and_drops_old_history(self) -> None:
+        provider = ScriptedProvider([
+            [
+                reasoning("round-1 think"),
+                CompletionChunk(tool_calls=[ToolCallDelta(id="c1", name="echo", arguments="{}")]),
+                CompletionChunk(usage=UsageInfo(prompt_tokens=100, completion_tokens=20, cache_read_tokens=40), stop_reason="tool_use"),
+            ],
+            [
+                reasoning("round-2 current think"),
+                text("final answer"),
+                CompletionChunk(usage=UsageInfo(prompt_tokens=140, completion_tokens=15, cache_read_tokens=90), stop_reason="stop"),
+            ],
+        ])
+        engine = ChatEngine(provider=provider, bridge=EchoBridge())
+
+        events = [
+            e async for e in engine.chat(
+                "q",
+                "qwen3",
+                thinking=True,
+                keep_tool_round_reasoning=False,
+                context_budget=32768,
+                max_tool_result=12000,
+                max_tokens=4096,
+            )
+        ]
+
+        thinking_texts = [e.text for e in events if isinstance(e, ThinkingEvent)]
+        self.assertEqual(thinking_texts, ["round-1 think", "round-2 current think"])
+
+        # Round 2 sees the tool call WITHOUT round-1 reasoning_content in history.
+        second_req = provider.requests[1]
+        call_turn = next(m for m in second_req if m.get("tool_calls"))
+        self.assertNotIn("reasoning_content", call_turn)
+
+        # Final answer retains current-turn reasoning when keep_reasoning=True.
+        self.assertEqual(
+            engine.messages[-1],
+            {"role": "assistant", "content": "final answer", "reasoning_content": "round-2 current think"},
+        )
+
+        done = next(e for e in events if isinstance(e, DoneEvent))
+        self.assertEqual(len(done.rounds), 2)
+        self.assertEqual(done.rounds[0]["prompt_tokens"], 100)
+        self.assertEqual(done.rounds[0]["output_tokens"], 20)
+        self.assertEqual(done.rounds[0]["effective_limits"]["context_budget"], 32768)
+        self.assertEqual(done.rounds[0]["effective_limits"]["max_tool_result"], 12000)
+        self.assertFalse(done.rounds[0]["effective_limits"]["keep_tool_round_reasoning"])
+        self.assertEqual(done.rounds[1]["prompt_tokens"], 140)
+        self.assertEqual(done.rounds[1]["output_tokens"], 15)
 
 
 class ReasoningPlumbingTests(unittest.IsolatedAsyncioTestCase):

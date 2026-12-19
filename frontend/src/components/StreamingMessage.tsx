@@ -33,6 +33,20 @@ function ThinkingIndicator({ colors }: { colors: any }): React.ReactElement {
 }
 
 // ---------------------------------------------------------------------------
+// Streaming text indicator (braille; crystal spinner stays on tool calls)
+// ---------------------------------------------------------------------------
+
+function StreamingTextIndicator({ colors }: { colors: any }): React.ReactElement {
+  const spinner = useAnimatedFrame(symbols.braille);
+  return (
+    <Box gap={1}>
+      <Text color={colors.triforce}>{spinner}</Text>
+      <Text dimColor>streaming</Text>
+    </Box>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Tool call spinner with elapsed time
 // ---------------------------------------------------------------------------
 
@@ -124,7 +138,9 @@ export function StreamingMessage({
           elapsed={visibleToolCall.elapsed}
           colors={colors}
         />
-      ) : plainAnsi ? null : showThinkingIndicator ? (
+      ) : plainAnsi ? (
+        <StreamingTextIndicator colors={colors} />
+      ) : showThinkingIndicator ? (
         <ThinkingIndicator colors={colors} />
       ) : null}
     </Box>

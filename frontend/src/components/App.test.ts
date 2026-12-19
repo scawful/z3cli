@@ -1,11 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  KEYBOARD_LEGEND_ITEMS,
-  classifyPromptSubmission,
-  shouldEnableStreamingCancelHotkeys,
-} from "./App.js";
+import { KEYBOARD_LEGEND_ITEMS, classifyPromptSubmission } from "./App.js";
+import { shouldEnableStreamingCancelHotkeys } from "../hooks/useAppHotkeys.js";
 
 test("classifyPromptSubmission keeps attachment-only prompts sendable", () => {
   assert.deepEqual(

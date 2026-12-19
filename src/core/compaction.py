@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from core.provider import CompletionRequest, Provider
@@ -277,6 +278,8 @@ class ConversationCompactor:
         messages: list[dict],
         *,
         force: bool = False,
+        workspace: Path | None = None,
+        session_id: str = "",
     ) -> tuple[list[dict], CompactionResult]:
         """Produce a compacted message list.
 
@@ -335,6 +338,9 @@ class ConversationCompactor:
         }
         new_messages = system + [compact_msg] + to_keep
         after_tokens = estimate_messages_tokens(new_messages)
+        if workspace is not None:
+            from core.afs_context import record_compaction_note
+            record_compaction_note(summary, workspace, session_id or "session")
 
         return new_messages, CompactionResult(
             compacted=True,

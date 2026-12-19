@@ -25,6 +25,7 @@ from app.runtime import (
 )
 from core.config import (
     LlamaCppNodeConfig,
+    ModelConfig,
     StudioNodeConfig,
     UI_HIDDEN_ZELDA_MODEL_TAGS,
     direct_model_selection_error,
@@ -36,6 +37,7 @@ from core.config import (
     z3ui_model_sort_key,
 )
 from core.engine import ChatEngine
+from core.permission_modes import normalize_permission_mode
 from core.provider import CompletionRequest, create_provider
 from protocol.lmstudio import (
     available_model_lookup,
@@ -63,7 +65,7 @@ def _skip_model_memory_estimates() -> bool:
     return os.environ.get("Z3CLI_SKIP_MODEL_MEMORY_ESTIMATES", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-_PRIMARY_MODEL_NAMES = ("oracle", "oracle-fast", "oracle-pro")
+_PRIMARY_MODEL_NAMES = ("nayru", "farore", "zelda", "hylia", "oracle", "oracle-fast", "oracle-pro")
 _USE_TARGET_ALIASES = {
     "oracle-pro-5090": "oracle-pro-home",
     "oracle-pro-local": "oracle-pro-home",
@@ -673,6 +675,12 @@ def session_metrics_patch(state: Any) -> dict[str, Any]:
         payload["cache_read_tokens"] = state.cache_read_tokens
     if hasattr(state, "orchestrator_model"):
         payload["orchestrator_model"] = state.orchestrator_model
+    if hasattr(state, "permission_mode"):
+        payload["permission_mode"] = state.permission_mode
+    usage = getattr(state, "usage", None)
+    if usage is not None:
+        payload["token_budget"] = int(usage.budget_tokens or 0)
+        payload["usage_by_model"] = usage.to_state()
     if hasattr(state, "lsp_context_mode"):
         payload["lsp_context_mode"] = state_lsp_context_mode(state)
     if hasattr(state, "cancel_count"):
@@ -812,6 +820,20 @@ def restore_runtime_state(state: Any, meta: dict[str, Any]) -> list[str]:
             ensure_server(state.host, state.port)
     if meta.get("workspace"):
         state.workspace = Path(str(meta["workspace"])).expanduser().resolve()
+    if "permission_mode" in meta and hasattr(state, "permission_mode"):
+        # Unknown or legacy values keep the current mode rather than failing the resume.
+        restored_mode = normalize_permission_mode(meta["permission_mode"])
+        if restored_mode is not None:
+            state.permission_mode = restored_mode
+    usage = getattr(state, "usage", None)
+    if usage is not None:
+        if "token_budget" in meta:
+            try:
+                usage.budget_tokens = max(0, int(meta["token_budget"] or 0))
+            except (TypeError, ValueError):
+                warnings.append("Ignored invalid token budget in session")
+        if "usage_by_model" in meta:
+            usage.load_state(meta["usage_by_model"])
     if "rom_path" in meta:
         rom_value = str(meta["rom_path"])
         state.rom_path = Path(rom_value).expanduser().resolve() if rom_value else None
@@ -1349,3 +1371,26 @@ async def ensure_shell(state: Any) -> PersistentShellSession:
         state.shell = PersistentShellSession(state.workspace)
     await state.shell.ensure_started()
     return state.shell
+
+
+def resolve_max_tool_result(target: ModelConfig) -> int:
+    """Cap single tool payloads for local or bounded-context models."""
+    if (
+        (target.tool_profile and target.tool_profile != "*")
+        or target.provider in ("studio", "llamacpp", "ollama")
+        or (target.context_budget and target.context_budget <= 32768)
+    ):
+        return 12000
+    return 0
+
+
+def resolve_keep_tool_round_reasoning(target: ModelConfig) -> bool:
+    """Drop prior-round reasoning on intermediate tool calls for local/bounded models."""
+    if target.keep_tool_round_reasoning is not None:
+        return bool(target.keep_tool_round_reasoning)
+    if (
+        target.provider in ("studio", "llamacpp", "ollama")
+        or (target.context_budget and target.context_budget <= 32768)
+    ):
+        return False
+    return True

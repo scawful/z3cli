@@ -77,8 +77,8 @@ class SubagentConfig:
     model: ModelConfig                 # which model to use
     task_prompt: str = ""              # task-specific briefing appended to system
     tool_profile: str = ""             # override model's profile ("" uses model default)
-    max_rounds: int = 4                # tool-calling rounds budget
-    max_tokens: int = 2048
+    max_rounds: int = 10               # tool-calling rounds budget
+    max_tokens: int = 4096
     temperature: float = 0.3
     thinking: bool = False
     strip_thinking: bool = True
@@ -193,6 +193,7 @@ class SubagentRunner:
         max_depth: int = 2,
         models: dict[str, ModelConfig] | None = None,
         expose_subagent_bridge_to_children: bool = True,
+        local_backend_resolver: Callable[[], tuple[str, str, str]] | None = None,
     ):
         """
         Args:
@@ -222,6 +223,7 @@ class SubagentRunner:
         self._max_depth = max_depth
         self._models = models
         self._expose_subagent_bridge_to_children = expose_subagent_bridge_to_children
+        self._local_backend_resolver = local_backend_resolver
         self._counter = 0
         self._active: dict[str, asyncio.Task] = {}
 
@@ -267,8 +269,8 @@ class SubagentRunner:
         self._counter += 1
         return f"sub-{self._counter}-{name}"
 
-    def _build_provider(self, model: ModelConfig) -> tuple[Provider, bool]:
-        """Create a provider for the subagent. Returns (provider, owns_it)."""
+    def _build_provider(self, model: ModelConfig) -> tuple[Provider, bool, str]:
+        """Create a provider for the subagent. Returns (provider, owns_it, effective_model_id)."""
         if model.is_cloud:
             return (
                 create_provider(
@@ -278,13 +280,23 @@ class SubagentRunner:
                     default_model=model.model_id,
                 ),
                 True,
+                model.model_id,
             )
+        if self._local_backend_resolver is not None:
+            backend_name, active_api_base, active_model_id = self._local_backend_resolver()
+            if backend_name == "llamacpp" and active_api_base:
+                return (
+                    create_provider(provider_name="llamacpp", api_base=active_api_base),
+                    True,
+                    active_model_id or model.model_id,
+                )
         # Local models need an api_base — caller supplies via model.api_base
         # or falls back to the default LM Studio URL
         api_base = model.api_base or "http://127.0.0.1:1234/v1"
         return (
             create_provider(provider_name="studio", api_base=api_base),
             True,
+            model.model_id,
         )
 
     @staticmethod
@@ -365,8 +377,9 @@ class SubagentRunner:
         if provider_override is not None:
             provider = provider_override
             owns_provider = False
+            effective_model_id = config.model.model_id
         else:
-            provider, owns_provider = self._build_provider(config.model)
+            provider, owns_provider, effective_model_id = self._build_provider(config.model)
 
         # Build bridge (model-specific wrappers such as adapters, deferred
         # tool search, and read-only guards are delegated to bridge_wrapper).
@@ -446,6 +459,15 @@ class SubagentRunner:
             model_name=config.model.name,
         )
 
+        # When routed onto the active llamacpp server (e.g. Somaria-27B on MM),
+        # ensure subagents inherit native tool calling and full 4K output headroom
+        # instead of degraded legacy 1024/1536-token or native_tools=False defaults.
+        if provider.name == "llamacpp":
+            use_native_tools = bool(tools_available)
+            effective_max_tokens = max(config.max_tokens, 4096)
+        else:
+            effective_max_tokens = config.max_tokens
+
         # Emit start event
         if event_callback is not None:
             await event_callback(SubagentStartEvent(
@@ -476,10 +498,10 @@ class SubagentRunner:
             async with timeout_ctx:
                 async for event in engine.chat(
                     message=prompt,
-                    model_id=config.model.model_id,
+                    model_id=effective_model_id,
                     system=system,
                     temperature=config.temperature,
-                    max_tokens=config.max_tokens,
+                    max_tokens=effective_max_tokens,
                     use_tools=use_native_tools,
                     max_rounds=config.max_rounds,
                     thinking=config.thinking,

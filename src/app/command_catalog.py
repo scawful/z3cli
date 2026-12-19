@@ -87,7 +87,7 @@ def build_repl_help_text() -> str:
         "  oracle-qwen35-9b           configured 9B Oracle lane; appears when installed",
         "  oracle-pro                  advanced/manual Oracle-Pro v8 alias",
         "                              Use /route oracle-pro-ssh when local SSH tunnels are unavailable",
-        "  oracle-mythic               27B switchhook · q4km manual-heavy model",
+        "  oracle-mythic               Somaria-27B Q6_K · Oracle-Mythic v2.3 manual-heavy model",
         "                              Use /load oracle-mythic before first use when you explicitly want that path",
         "  oracle-coder-pro            hidden Qwen3-Coder 30B sidecar for Oracle-Pro delegation",
         "  oracle-reasoner-27b         hidden Qwen3.6 27B sidecar for strategy/review delegation",

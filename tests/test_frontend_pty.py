@@ -143,9 +143,26 @@ class PtyApp:
             select.select([self.master_fd], [], [], 0.01)
             self._read_once()
 
+    def submit(self, text: str, settle_s: float = 0.3) -> None:
+        # Drain before Enter: if Node is blocked on a full pty, the last typed
+        # char and "\r" arrive as one stdin chunk and Ink reads them as pasted
+        # text instead of a return keypress.
+        self.send(text)
+        deadline = time.time() + settle_s
+        while time.time() < deadline:
+            select.select([self.master_fd], [], [], 0.05)
+            self._read_once()
+        self.send("\r")
+
     def resize(self, rows: int, cols: int) -> None:
         fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.proc.send_signal(signal.SIGWINCH)
+        # tsx runs the app in a child node process and does not relay SIGWINCH.
+        children = subprocess.run(
+            ["pgrep", "-P", str(self.proc.pid)], capture_output=True, text=True, check=False,
+        ).stdout.split()
+        for child_pid in children:
+            os.kill(int(child_pid), signal.SIGWINCH)
 
     def _read_once(self) -> None:
         try:
@@ -317,6 +334,41 @@ class FrontendPtyTests(unittest.TestCase):
         )
         self.app.send("d")
         self.app.wait_for(PERMISSION_DECISION_DENY_SESSION, timeout=8)
+
+    def test_permission_dialog_counts_down_to_auto_deny(self) -> None:
+        self.restart_app({"Z3CLI_TEST_AUTO_PERMISSION": "1"})
+        self.app.wait_for("Ctrl+P", timeout=8)
+        self.app.wait_for_permission_dialog()
+        self.app.wait_for("auto-deny in 4", timeout=8)
+        self.app.send("n")
+        self.app.wait_for(PERMISSION_DECISION_DENY_ONCE, timeout=8)
+
+    def test_review_dialog_counts_down_to_auto_revert(self) -> None:
+        self.restart_app({"Z3CLI_TEST_AUTO_REVIEW": "1"})
+        self.app.wait_for("Ctrl+P", timeout=8)
+        self.app.wait_for_review_dialog()
+        self.app.wait_for("auto-revert in", timeout=8)
+
+    def test_early_stop_reason_is_shown_in_transcript(self) -> None:
+        self.app.wait_ready()
+        self.app.submit("hit max rounds")
+        self.app.wait_for("echo: hit max rounds", timeout=8)
+        self.app.wait_for("tool-round limit was reached", timeout=8)
+
+    def test_streaming_text_shows_braille_indicator(self) -> None:
+        self.app.wait_ready()
+        self.app.submit("slow stream")
+        self.app.wait_for("chunk1", timeout=8)
+        self.app.wait_for_any(list("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), timeout=4)
+        self.app.wait_for("echo: slow stream", timeout=8)
+
+    def test_narrow_terminal_stacks_status_bar(self) -> None:
+        wide_output = self.app.wait_ready()
+        assert "▌" not in wide_output
+        self.app.resize(30, 90)
+        self.app.wait_for("▌", timeout=8)
+        self.app.send("\x10")
+        self.app.wait_for("Command palette", timeout=8)
 
 
 if __name__ == "__main__":

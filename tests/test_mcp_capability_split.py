@@ -191,8 +191,55 @@ class MCPRoutingSplitTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(caps["workspace"], workspace)
         self.assertEqual(
             [tool["function"]["name"] for tool in caps["workspace"].get_openai_tools()],
-            ["workspace_read"],
+            ["workspace_read", "workspace_search", "workspace_shell"],
         )
+
+    async def test_connect_tool_bridge_gives_z3ed_priority_over_mcp_collisions(self) -> None:
+        from unittest.mock import patch
+        from app.tooling import connect_tool_bridge
+
+        mcp = _StubMCPBridge()
+        mcp.seed_tool("yaze-editor", "dungeon_list_sprites")
+
+        async def _fake_mcp_connect(_servers: object) -> list[str]:
+            return []
+
+        mcp.connect = _fake_mcp_connect  # type: ignore[assignment]
+
+        class _SpriteZ3edBridge(_StubZ3edBridge):
+            async def connect(self) -> list[str]:
+                return []
+
+            def get_openai_tools(self) -> list[dict]:
+                return [{
+                    "type": "function",
+                    "function": {
+                        "name": "dungeon_list_sprites",
+                        "description": "",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            z3ed_stub = _SpriteZ3edBridge()
+            with (
+                patch("app.tooling.load_mcp_servers", return_value={"yaze-editor": object()}),
+                patch("app.tooling.MCPBridge", return_value=mcp),
+                patch("app.tooling.Z3edBridge", return_value=z3ed_stub),
+            ):
+                bridge, _warnings = await connect_tool_bridge(
+                    tmp_path,
+                    tmp_path / "mcp.json",
+                    enable_z3ed=True,
+                    enable_afs_skills=False,
+                    enable_frontier_cli=False,
+                )
+
+        self.assertIsNotNone(bridge)
+        assert bridge is not None
+        self.assertEqual(bridge.get_tool_server("dungeon_list_sprites"), "z3ed")
+        self.assertEqual(bridge.get_tool_server("yaze_editor_dungeon_list_sprites"), "yaze-editor")
 
 
 if __name__ == "__main__":

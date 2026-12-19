@@ -10,6 +10,7 @@ import {
   parseToolArguments,
   summarizeToolInvocation,
   summarizeToolResult,
+  formatToolDuration,
 } from "./tooling.js";
 
 test("parseToolArguments returns null for invalid JSON", () => {
@@ -85,4 +86,12 @@ test("collapseToolResult truncates oversized single-line output by chars", () =>
   assert.equal(collapsed.hiddenLines, 0);
   assert.equal(collapsed.truncatedByChars, true);
   assert.equal(collapsed.display.length, 1500);
+});
+
+test("formatToolDuration picks ms, tenths of a second, or minutes", () => {
+  assert.equal(formatToolDuration(340), "340ms");
+  assert.equal(formatToolDuration(1234), "1.2s");
+  assert.equal(formatToolDuration(59_940), "59.9s");
+  assert.equal(formatToolDuration(125_000), "2m05s");
+  assert.equal(formatToolDuration(-5), "0ms");
 });

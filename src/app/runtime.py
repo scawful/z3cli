@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from core.config import (
     load_project_context,
 )
 from core.router import route_message
+from core.task_router import route_task
 from core.tool_bridge import CompositeBridge, ToolBridge
 from core.tool_adapters import ADAPTER_REGISTRY
 from app.tooling import build_capability_bridges
@@ -36,18 +37,20 @@ DEFAULT_ACTIVE_MODEL = "oracle"
 DEFAULT_ORACLE_MAIN_MODEL = "oracle"
 ORACLE_MAIN_MODE = "oracle"
 ORCHESTRATOR_MODE = "orchestrator"
+# Frontier planner for planning and review turns; local Oracle specialists for ASM and domain turns.
+HYBRID_MODE = "hybrid"
 LEGACY_MODE_ALIASES = {"switchhook": ORACLE_MAIN_MODE, "oracle-main": ORACLE_MAIN_MODE}
-VISIBLE_MODES = ("manual", ORACLE_MAIN_MODE, ORCHESTRATOR_MODE, "broadcast")
+VISIBLE_MODES = ("manual", ORACLE_MAIN_MODE, ORCHESTRATOR_MODE, HYBRID_MODE, "broadcast")
 VALID_MODES = set(VISIBLE_MODES) | set(LEGACY_MODE_ALIASES)
 # Preferred orchestrator models in priority order — first one available wins
 DEFAULT_ORCHESTRATOR_CANDIDATES = ("claude-sonnet", "claude-opus", "gpt-4o", "orchestrator")
 VALID_BACKENDS = {"studio", "llamacpp"}
-DEFAULT_WORKSPACE = Path("/Users/scawful/src/hobby/oracle-of-secrets")
-DEFAULT_ROM = Path("/Users/scawful/src/hobby/oracle-of-secrets/Roms/oos168.sfc")
-DEFAULT_BROADCAST_MODELS = ["navi", "din", "nayru"]
-DEFAULT_LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "oracle-fast")
-DEFAULT_SAFE_STARTUP_MODELS = ("oracle-fast", "oracle-9b-router", "oracle-qwen35-9b", "nayru", "din", "navi")
-DEFAULT_SAFE_ORACLE_MODELS = ("oracle", "oracle-9b-router", "oracle-qwen35-9b", "oracle-fast", "nayru", "din", "navi")
+DEFAULT_WORKSPACE = Path(os.environ.get("Z3CLI_WORKSPACE") or (Path.home() / "src/hobby/oracle-of-secrets")).expanduser()
+DEFAULT_ROM = Path(os.environ.get("Z3CLI_ROM") or (DEFAULT_WORKSPACE / "Roms/oos168.sfc")).expanduser()
+DEFAULT_BROADCAST_MODELS = ["farore", "nayru", "zelda"]
+DEFAULT_LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "hylia")
+DEFAULT_SAFE_STARTUP_MODELS = ("farore", "nayru", "zelda", "hylia", "oracle-9b-router", "din", "navi")
+DEFAULT_SAFE_ORACLE_MODELS = ("nayru", "zelda", "farore", "hylia", "oracle-9b-router", "din", "navi")
 EFFORT_RANK = {
     "high": 0,
     "medium": 1,
@@ -98,7 +101,7 @@ HIGH_EFFORT_KEYWORDS = (
 ORACLE_CODER_ALIAS = "oracle-coder"
 ORACLE_CODER_PRO_ALIAS = "oracle-coder-pro"
 ORACLE_REASONER_27B_ALIAS = "oracle-reasoner-27b"
-ORACLE_FAMILY_MODELS = {"oracle", "oracle-9b-router", "oracle-qwen35-9b", "oracle-fast", "oracle-pro"}
+ORACLE_FAMILY_MODELS = {"nayru", "zelda", "farore", "hylia", "oracle", "oracle-9b-router", "oracle-qwen35-9b", "oracle-fast", "oracle-pro"}
 ORACLE_CODER_CANDIDATES = (ORACLE_CODER_PRO_ALIAS, ORACLE_CODER_ALIAS)
 ORACLE_FAST_CODER_CANDIDATES = (ORACLE_CODER_ALIAS, ORACLE_CODER_PRO_ALIAS)
 ORACLE_CODER_AUTHOR_KEYWORDS = (
@@ -138,10 +141,11 @@ ORACLE_REASONER_KEYWORDS = (
     "training",
 )
 _ORACLE_FAST_LEGACY_ALIASES = {
-    "oracle-main-fast": "oracle-fast",
-    "oracle-fast": "oracle-fast",
+    "oracle-main-fast": "farore",
+    "oracle-fast": "farore",
+    "farore": "farore",
 }
-SPECIALIST_NAMES = ("din", "navi", "nayru")
+SPECIALIST_NAMES = ("din", "navi", "nayru-legacy")
 # MCP server name hints — if the user mentions a server, prefer the model
 # whose domain best matches it.
 _SERVER_HINTS: dict[str, str] = {
@@ -1511,6 +1515,30 @@ def build_tool_bias_prompt(
     return "\n".join(lines)
 
 
+def build_harness_capabilities_prompt(bridge: ToolBridge | None) -> str:
+    """Summarize native AFS/skills and model-agnostic frontier CLI escalation."""
+    if bridge is None:
+        return ""
+    tool_names = {
+        str(tool.get("function", {}).get("name") or "")
+        for tool in bridge.get_openai_tools()
+        if isinstance(tool, dict)
+    }
+    lines: list[str] = []
+    if tool_names & {"list_skills", "read_skill", "afs_overview", "afs_search"}:
+        lines.append(
+            "Harness knowledge & skills: use `list_skills` / `read_skill` on demand before guessing domain conventions, "
+            "and `afs_overview` / `afs_search` to retrieve workspace history, handoffs, or knowledge notes."
+        )
+    if tool_names & {"list_frontier_surfaces", "ask_frontier_agent"}:
+        lines.append(
+            "Frontier CLI subagents (unpinned): handle file reads, symbols, ASM lookup, builds, and Mesen2 checks locally first. "
+            "Use `list_frontier_surfaces` or `ask_frontier_agent(surface='auto', read_only=true)` only when blocked after local checks, "
+            "debugging cross-bank/crash ambiguity, or seeking an independent review. Leave `model` empty so each CLI uses its own default."
+        )
+    return "\n".join(lines)
+
+
 def build_local_identity_prompt(model: ModelConfig) -> str:
     """Return an identity guardrail for locally hosted models."""
     if not model.is_local:
@@ -1561,7 +1589,7 @@ def _preferred_oracle_coder_name(
     model: ModelConfig,
     models: dict[str, ModelConfig],
 ) -> str:
-    if _normalize_profile_name(model.name) == "oracle-fast":
+    if _normalize_profile_name(model.name) in {"oracle-fast", "farore"}:
         candidates = ORACLE_FAST_CODER_CANDIDATES
     else:
         candidates = ORACLE_CODER_CANDIDATES
@@ -1601,7 +1629,7 @@ def build_oracle_coder_prompt(
             f"When you delegate to `{coder_name}`, give it a self-contained brief with the concrete files, constraints, ABI or width expectations, and the exact patch or replacement you want back.",
             f"After `{coder_name}` returns, verify or sanity-check the candidate patch before giving the final answer.",
         ])
-        if _normalize_profile_name(model.name) == "oracle-fast":
+        if _normalize_profile_name(model.name) in {"oracle-fast", "farore"}:
             lines.append(
                 f"Quality-first policy: for real code changes, prefer `{coder_name}` even when you could draft the patch yourself.",
             )
@@ -3069,14 +3097,31 @@ def resolve_targets_with_reason(
     profile_domain, profile_mode, profile_effort = _infer_prompt_profiles(prompt)
 
     if backend_name == "llamacpp":
-        target = ModelConfig(
-            name=llamacpp_model,
-            model_id=llamacpp_model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            role="fast local main model",
-            tools_enabled=True,
-        )
+        registered = models.get(llamacpp_model)
+        if registered is not None:
+            effective_max_tokens = (
+                registered.max_tokens
+                if (max_tokens in (1024, 4096) and registered.max_tokens > 0)
+                else max_tokens
+            )
+            target = dataclass_replace(
+                registered,
+                provider="llamacpp",
+                model_id=registered.model_id or llamacpp_model,
+                temperature=temperature,
+                max_tokens=effective_max_tokens,
+                tools_enabled=True,
+            )
+        else:
+            target = ModelConfig(
+                name=llamacpp_model,
+                model_id=llamacpp_model,
+                provider="llamacpp",
+                temperature=temperature,
+                max_tokens=max_tokens,
+                role="fast local main model",
+                tools_enabled=True,
+            )
         return [target], [
             RoutingDecision(
                 target=target.name,
@@ -3155,6 +3200,15 @@ def resolve_targets_with_reason(
         # No cloud orchestrator configured — fall back to the active model
         # (which will still benefit from subagent tools being being enabled)
         return [fallback], [decision_for(fallback, "orchestrator-fallback")]
+
+    if normalized_mode == HYBRID_MODE:
+        planner = orchestrator_model if orchestrator_model in models else (default_orchestrator_model(models) or "")
+        route = route_task(prompt, models=models, planner=planner)
+        if route.ok and route.target in models:
+            target = models[route.target]
+            return [target], [decision_for(target, route.reason)]
+        # No planner and no specialist: keep the active model rather than failing the turn.
+        return [fallback], [decision_for(fallback, f"{route.reason}; active-model")]
 
     if normalized_mode == "broadcast":
         targets = [models[name] for name in broadcast_models if name in models]

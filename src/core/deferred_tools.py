@@ -110,6 +110,7 @@ class DeferredToolBridge:
         self._core: set[str] = {name for name in core if name}
         self._revealed: set[str] = set()
         self._inner_tools = inner.get_openai_tools()
+        self._search_counts: dict[tuple[str, int], int] = {}
 
     @property
     def revealed_tools(self) -> set[str]:
@@ -213,20 +214,53 @@ class DeferredToolBridge:
         top = [tool for _, tool in scored[:limit]]
 
         # Reveal matched tools so they become directly callable
+        already_available: list[str] = []
         newly_revealed: list[str] = []
+        visible_now = self.revealed_tools
         for tool in top:
             name = tool.get("function", {}).get("name", "")
-            if name and name not in self.revealed_tools:
+            if not name:
+                continue
+            if name in visible_now:
+                already_available.append(name)
+            else:
                 self._revealed.add(name)
                 newly_revealed.append(name)
 
-        # Return full schemas (deep-copied to avoid mutation)
-        return json.dumps({
-            "matched": len(top),
-            "revealed": newly_revealed,
-            "tools": [deepcopy(tool) for tool in top],
-            "hint": (
+        search_key = (query.lower(), limit)
+        repeat_count = self._search_counts.get(search_key, 0) + 1
+        self._search_counts[search_key] = repeat_count
+
+        if not top:
+            hint = (
+                "No tool matched that query. Do not guess or invent tool names; retry "
+                "tool_search with broader keywords or pass an empty query to list all "
+                "available tools."
+            )
+        elif not newly_revealed:
+            hint = (
+                f"All matched tools are ALREADY loaded and callable directly "
+                f"({', '.join(already_available)}). Stop calling tool_search for them "
+                "and invoke the tool directly now."
+            )
+        else:
+            hint = (
                 "Tools listed above are now callable directly in subsequent "
                 "responses. You do not need to call tool_search again for them."
-            ),
-        }, indent=2)
+            )
+
+        payload: dict[str, object] = {
+            "matched": len(top),
+            "revealed": newly_revealed,
+            "already_available": already_available,
+            "tools": [deepcopy(tool) for tool in top],
+            "hint": hint,
+        }
+        if top and not newly_revealed and repeat_count >= 2:
+            payload["warning"] = (
+                "LOOP DETECTED: identical tool_search repeated for already-loaded tools. "
+                "Invoke the tool directly instead of searching again."
+            )
+
+        # Return full schemas (deep-copied to avoid mutation)
+        return json.dumps(payload, indent=2)

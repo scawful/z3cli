@@ -280,6 +280,16 @@ export async function buildToolPreview(
   };
 }
 
+/** Tool wall time for headers: "340ms", "1.2s", "2m05s". */
+export function formatToolDuration(durationMs: number): string {
+  const ms = Math.max(0, Math.round(durationMs));
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes}m${String(totalSeconds % 60).padStart(2, "0")}s`;
+}
+
 export function summarizeToolResult(content: string): string {
   const trimmed = content.trim();
   if (!trimmed) return "no output";

@@ -508,6 +508,23 @@ class SubagentBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("list_subagents", names)
         self.assertEqual(bridge.tool_count, 2)
 
+    def test_spawn_tool_omits_enum_when_no_specialists_available(self) -> None:
+        runner = SubagentRunner()
+
+        empty_bridge = SubagentBridge(runner=runner, models={})
+        empty_tools = empty_bridge.get_openai_tools()
+        empty_spawn = next(t for t in empty_tools if t["function"]["name"] == SPAWN_TOOL_NAME)
+        empty_model_prop = empty_spawn["function"]["parameters"]["properties"]["model"]
+        self.assertNotIn("enum", empty_model_prop)
+
+        populated_bridge = SubagentBridge(runner=runner, models={"x": make_model("x")})
+        populated_tools = populated_bridge.get_openai_tools()
+        populated_spawn = next(
+            t for t in populated_tools if t["function"]["name"] == SPAWN_TOOL_NAME
+        )
+        populated_model_prop = populated_spawn["function"]["parameters"]["properties"]["model"]
+        self.assertEqual(populated_model_prop.get("enum"), ["x"])
+
 
 # ---------------------------------------------------------------------------
 # Summary formatter

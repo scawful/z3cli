@@ -14,7 +14,7 @@ import { symbols } from "../theme/index.js";
 import type { AppConfig } from "../ipc/protocol.js";
 import { useSettingsContext } from "../contexts/SettingsContext.js";
 import { showTranscriptThinking } from "../utils/thinking.js";
-import { filterMessageGroups, type MessageGroup } from "../utils/transcript.js";
+import { computeBubbleRhythm, filterMessageGroups, type MessageGroup } from "../utils/transcript.js";
 import type { SubagentEntry } from "../utils/subagentState.js";
 
 export interface TranscriptScrollProps {
@@ -118,6 +118,7 @@ export function TranscriptScroll({
             );
           }
 
+          const rhythm = computeBubbleRhythm(group.messages);
           const modelsInTurn = Array.from(new Set(
             group.messages
               .map((message) => message.model)
@@ -136,7 +137,7 @@ export function TranscriptScroll({
                 ) : null}
               </Box>
               {group.messages.map((message, index) => (
-                <MessageBubble key={`${message.id}-${index}`} message={message} />
+                <MessageBubble key={`${message.id}-${index}`} message={message} rhythm={rhythm[index]} />
               ))}
             </Box>
           );

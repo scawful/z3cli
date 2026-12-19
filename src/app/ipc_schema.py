@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, Union, get_args, get_origin, get_type_hints, is_typeddict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, Union, get_args, get_origin, get_type_hints, is_typeddict
+
+if TYPE_CHECKING:
+    from app.verify import VerificationSummary
 
 
 MessageRole = Literal["user", "assistant", "system", "tool"]
@@ -189,6 +192,7 @@ class MessageParams(TypedDict):
     construct_refs: NotRequired[list[ConstructRef] | None]
     request_id: NotRequired[str | None]
     span_id: NotRequired[str | None]
+    duration_ms: NotRequired[int]
 
 
 class DoneParams(TypedDict):
@@ -200,6 +204,8 @@ class DoneParams(TypedDict):
     request_id: NotRequired[str]
     end_status: NotRequired[str]
     stop_reason: NotRequired[str]
+    rounds: NotRequired[list[dict[str, Any]]]
+    recovered_from_length: NotRequired[bool]
 
 
 class ReadyModelInfo(TypedDict):
@@ -356,6 +362,9 @@ class ToolPermissionRequestParams(TypedDict):
     server: str
     arguments: str
     reason: NotRequired[str]
+    timeout_s: NotRequired[float]
+    # Set when a tool policy decided at once (headless); absent means "ask".
+    decision: NotRequired[Literal["allow", "deny"]]
 
 
 class ToolReviewRequestParams(TypedDict):
@@ -367,6 +376,39 @@ class ToolReviewRequestParams(TypedDict):
     diff_lines: list[str]
     omitted: int
     verification_commands: NotRequired[list[str]]
+    timeout_s: NotRequired[float]
+    decision: NotRequired[Literal["accept", "reject"]]
+
+
+class VerificationCommandResult(TypedDict):
+    command: str
+    kind: str
+    ok: bool
+    skipped: bool
+    exit_code: int | None
+    duration_ms: int
+    output: str
+    assertions: list[dict[str, Any]]
+    screenshot_path: str | None
+    visual: dict[str, Any] | None
+
+
+class RoutingDecisionParams(TypedDict):
+    # Emitted at the start of a turn in orchestrator or hybrid mode, so clients can show which model
+    # took the turn and why. `reason` is the router's explanation (for example "hybrid-asm: local specialist").
+    request_id: str
+    mode: str
+    target: str
+    reason: str
+
+
+class VerificationResultParams(TypedDict):
+    # Emitted after accepted writes. `ok` is false when any non-skipped step failed.
+    review_id: str
+    name: str
+    server: str
+    ok: bool
+    results: list[VerificationCommandResult]
 
 
 class ContextCompactedParams(TypedDict):
@@ -439,6 +481,7 @@ NotificationParams = (
     | ReadyParams
     | ToolPermissionRequestParams
     | ToolReviewRequestParams
+    | VerificationResultParams
     | ContextCompactedParams
     | SubagentStartParams
     | SubagentTextParams
@@ -556,6 +599,7 @@ def message_params(
     construct_refs: list[ConstructRef] | None = None,
     request_id: str | None = None,
     span_id: str | None = None,
+    duration_ms: int | None = None,
 ) -> MessageParams:
     payload: MessageParams = {
         "id": message_id,
@@ -585,6 +629,8 @@ def message_params(
         payload["request_id"] = request_id
     if span_id is not None:
         payload["span_id"] = span_id
+    if duration_ms is not None:
+        payload["duration_ms"] = duration_ms
     return payload
 
 
@@ -598,6 +644,8 @@ def done_params(
     request_id: str | None = None,
     end_status: str | None = None,
     stop_reason: str | None = None,
+    rounds: list[dict[str, Any]] | None = None,
+    recovered_from_length: bool | None = None,
 ) -> DoneParams:
     payload: DoneParams = {
         "prompt_tokens": prompt_tokens,
@@ -614,6 +662,10 @@ def done_params(
         payload["end_status"] = end_status
     if stop_reason:
         payload["stop_reason"] = stop_reason
+    if rounds:
+        payload["rounds"] = rounds
+    if recovered_from_length is not None:
+        payload["recovered_from_length"] = bool(recovered_from_length)
     return payload
 
 
@@ -623,10 +675,16 @@ def tool_permission_request_params(
     arguments: str,
     *,
     reason: str | None = None,
+    timeout_s: float | None = None,
+    decision: Literal["allow", "deny"] | None = None,
 ) -> ToolPermissionRequestParams:
     payload: ToolPermissionRequestParams = {"name": name, "server": server, "arguments": arguments}
     if reason:
         payload["reason"] = reason
+    if timeout_s and timeout_s > 0:
+        payload["timeout_s"] = float(timeout_s)
+    if decision is not None:
+        payload["decision"] = decision
     return payload
 
 
@@ -640,6 +698,8 @@ def tool_review_request_params(
     diff_lines: list[str],
     omitted: int,
     verification_commands: list[str] | None = None,
+    timeout_s: float | None = None,
+    decision: Literal["accept", "reject"] | None = None,
 ) -> ToolReviewRequestParams:
     payload: ToolReviewRequestParams = {
         "review_id": review_id,
@@ -652,7 +712,45 @@ def tool_review_request_params(
     }
     if verification_commands is not None:
         payload["verification_commands"] = verification_commands
+    if timeout_s and timeout_s > 0:
+        payload["timeout_s"] = float(timeout_s)
+    if decision is not None:
+        payload["decision"] = decision
     return payload
+
+
+def routing_decision_params(*, request_id: str, mode: str, target: str, reason: str) -> RoutingDecisionParams:
+    return {"request_id": request_id, "mode": mode, "target": target, "reason": reason}
+
+
+def verification_result_params(
+    *,
+    review_id: str,
+    name: str,
+    server: str,
+    summary: "VerificationSummary",
+) -> VerificationResultParams:
+    results: list[VerificationCommandResult] = []
+    for item in summary.to_payload():
+        results.append({
+            "command": str(item["command"]),
+            "kind": str(item["kind"]),
+            "ok": bool(item["ok"]),
+            "skipped": bool(item["skipped"]),
+            "exit_code": item["exit_code"],
+            "duration_ms": int(item["duration_ms"]),
+            "output": str(item["output"]),
+            "assertions": list(item["assertions"]),
+            "screenshot_path": item["screenshot_path"],
+            "visual": item["visual"],
+        })
+    return {
+        "review_id": review_id,
+        "name": name,
+        "server": server,
+        "ok": summary.passed,
+        "results": results,
+    }
 
 
 def context_compacted_params(
@@ -790,6 +888,8 @@ NOTIFICATION_METHOD_TYPES: dict[str, tuple[str, type[TypedDict] | None]] = {
     "tool/permission_request": ("ToolPermissionNotification", ToolPermissionRequestParams),
     "context/compacted": ("ContextCompactedNotification", ContextCompactedParams),
     "tool/review_request": ("ToolReviewNotification", ToolReviewRequestParams),
+    "verification/result": ("VerificationResultNotification", VerificationResultParams),
+    "routing/decision": ("RoutingDecisionNotification", RoutingDecisionParams),
     "subagent/start": ("SubagentStartNotification", SubagentStartParams),
     "subagent/text": ("SubagentTextNotification", SubagentTextParams),
     "subagent/thinking": ("SubagentThinkingNotification", SubagentThinkingParams),

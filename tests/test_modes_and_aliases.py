@@ -205,7 +205,9 @@ class ModeAndAliasTests(unittest.IsolatedAsyncioTestCase):
         ):
             names = [str(item["name"]) for item in visible_model_infos(state)]
 
-        self.assertIn("oracle", names)
+        self.assertIn("nayru", names)
+        self.assertIn("hylia", names)
+        self.assertIn("farore", names)
         self.assertNotIn("scawfulbot", names)
 
     def test_visible_model_infos_hide_unavailable_local_models(self) -> None:
@@ -218,17 +220,17 @@ class ModeAndAliasTests(unittest.IsolatedAsyncioTestCase):
         state.models["oracle-coder-preview"].hide_if_unavailable = True
 
         with patch("app.shared_runtime.available_models", return_value=[
-            {"id": "oracle", "path": "oracle"},
+            {"id": "nayru", "path": "nayru"},
         ]), patch("app.shared_runtime.loaded_models", return_value=[]):
             names = [str(item["name"]) for item in visible_model_infos(state)]
 
-        self.assertIn("oracle", names)
+        self.assertIn("nayru", names)
         self.assertNotIn("oracle-coder-preview", names)
 
     def test_resolve_model_name_prefers_exact_registry_entries_over_legacy_alias_map(self) -> None:
         models = _state().models
         self.assertEqual(resolve_model_name("oracle-main-27b-v1", models), (DEFAULT_ORACLE_MAIN_MODEL, "oracle-main-27b-v1"))
-        self.assertEqual(resolve_model_name("oracle-main-fast", models), ("oracle-fast", "oracle-main-fast"))
+        self.assertEqual(resolve_model_name("oracle-main-fast", models), ("farore", "oracle-main-fast"))
         self.assertEqual(resolve_model_name("oracle-tools", models), ("oracle-tools", None))
         self.assertEqual(resolve_model_name("switchhook-plan", models), ("switchhook-plan", None))
         self.assertEqual(resolve_model_name("switchhook", models), (DEFAULT_ORACLE_MAIN_MODEL, "switchhook"))
@@ -276,7 +278,7 @@ class ModeAndAliasTests(unittest.IsolatedAsyncioTestCase):
 
         selected, warning = choose_startup_model(DEFAULT_ACTIVE_MODEL, models, explicit=False, auto_load=True)
 
-        self.assertEqual(selected, "oracle-fast")
+        self.assertEqual(selected, "farore")
         self.assertIn("manual loads only", warning or "")
 
     def test_choose_startup_model_falls_back_to_unblocked_same_artifact_model(self) -> None:
@@ -564,12 +566,12 @@ class ModeAndAliasTests(unittest.IsolatedAsyncioTestCase):
 
     def test_render_model_table_mentions_oracle_pro_manual_alias(self) -> None:
         state = _state()
-        state.models["oracle-pro"] = _model("oracle-pro", role="pro oracle")
+        state.models["zelda"] = _model("zelda", role="deep counsel oracle")
 
         render_model_table(state)
 
         output = state.console.export_text().lower()
-        self.assertIn("oracle-pro", output)
+        self.assertIn("zelda", output)
         self.assertIn("models catalog advanced", output)
 
     def test_get_engine_uses_cloud_provider_for_cloud_models(self) -> None:

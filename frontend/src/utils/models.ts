@@ -1,12 +1,24 @@
-import type { ModelInfo } from "../ipc/protocol.js";
+import type { Message, ModelInfo } from "../ipc/protocol.js";
 
 const CLOUD_NAME_HINTS = ["claude", "gpt", "gemini", "orchestrator"];
-const FAST_LANE_HINTS = ["oracle-fast", "oracle-main-fast"];
-const HEAVY_LANE_HINTS = ["oracle-mythic", "oracle-main-27b-v1", "switchhook", "switchhook-plan", "switchhook-act"];
-const ORACLE_MAIN_HINT = "oracle";
-const ORACLE_PRO_HINT = "oracle-pro";
-const ORACLE_MYTHIC_HINT = "oracle-mythic";
+const FAST_LANE_HINTS = ["farore", "oracle-fast", "oracle-main-fast", "maple"];
+const HEAVY_LANE_HINTS = [
+  "hylia",
+  "oracle-mythic",
+  "somaria",
+  "somaria-27b",
+  "somaria-27b-v2p7",
+  "oracle-main-27b-v1",
+  "switchhook",
+  "switchhook-plan",
+  "switchhook-act",
+];
+const ORACLE_MAIN_HINT = "nayru";
+const ORACLE_PRO_HINT = "zelda";
+const ORACLE_MYTHIC_HINT = "hylia";
 const LEGACY_ORACLE_MODEL_HINTS = [
+  "oracle",
+  "oracle-pro",
   "oracle-main",
   "oracle-main-plan",
   "oracle-main-act",
@@ -14,6 +26,7 @@ const LEGACY_ORACLE_MODEL_HINTS = [
   "switchhook-plan",
   "switchhook-act",
   "oracle-tools",
+  "somaria",
 ];
 
 export function normalizeModelName(name: string): string {
@@ -127,14 +140,14 @@ export function estimateContextWindow(modelName: string, models: ModelInfo[] = [
   }
 
   const lowered = normalizeModelName(modelName);
-  if (lowered === ORACLE_MAIN_HINT) {
-    return 32768;
+  if (lowered === ORACLE_MAIN_HINT || lowered === "oracle" || lowered === "oracle-qwen35-9b") {
+    return 12288;
   }
-  if (lowered === ORACLE_PRO_HINT) {
+  if (lowered === ORACLE_PRO_HINT || lowered === "oracle-pro") {
     return 16384;
   }
-  if (lowered === ORACLE_MYTHIC_HINT) {
-    return 8192;
+  if (lowered === ORACLE_MYTHIC_HINT || lowered === "oracle-mythic" || lowered.includes("somaria")) {
+    return 65536;
   }
   if (HEAVY_LANE_HINTS.includes(lowered)) {
     return 32768;
@@ -152,4 +165,23 @@ export function estimateContextWindow(modelName: string, models: ModelInfo[] = [
     return 200000;
   }
   return 8192;
+}
+
+interface ContextUsage {
+  /** 0–100, rounded and capped. */
+  percent: number;
+  window: number;
+}
+
+/** Rough transcript size against the model window: ~4 chars per token, system rows skipped. */
+export function estimateContextUsage(
+  messages: Pick<Message, "role" | "content">[],
+  modelName: string,
+  models: ModelInfo[] = [],
+): ContextUsage {
+  const estimatedTokens = messages.reduce((sum, message) =>
+    message.role === "system" ? sum : sum + Math.ceil(message.content.length / 4), 0);
+  const window = estimateContextWindow(modelName, models);
+  const percent = window > 0 ? Math.min(100, Math.round((estimatedTokens / window) * 100)) : 0;
+  return { percent, window };
 }
