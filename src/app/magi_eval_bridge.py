@@ -179,6 +179,8 @@ class MagiEvalClient:
         *,
         baseline_id: str = "",
         candidate_id: str = "",
+        baseline_target: str = "",
+        candidate_target: str = "",
         baseline: dict[str, Any] | None = None,
         candidate: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -196,6 +198,10 @@ class MagiEvalClient:
             payload["candidate"] = candidate
         else:
             raise ValueError("provide baseline_id/candidate_id or baseline/candidate receipts")
+        if baseline_target:
+            payload["baseline_target"] = str(baseline_target)
+        if candidate_target:
+            payload["candidate_target"] = str(candidate_target)
         return self._request("POST", "/v1/evals/compare", payload=payload)
 
 
